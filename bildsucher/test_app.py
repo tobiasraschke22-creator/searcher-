@@ -90,7 +90,7 @@ for sub, col in (("A", (255, 0, 0)), ("B", (0, 0, 255)), ("C", (255, 0, 0))):
     open(f"{tmp3}/{sub}/{sub}.mp4", "wb").write(b"0")
 idx3 = core.Index(Fake(), os.path.join(tmp3, "i.db")); ev = threading.Event()
 sel3 = [tmp3 + "/A", tmp3 + "/B", tmp3 + "/A/x"]          # A/x liegt in A -> zählt nur einmal
-assert sorted(core._roots(sel3)) == [tmp3 + "/A/", tmp3 + "/B/"], core._roots(sel3)
+assert sorted(core._roots(sel3)) == [os.path.join(os.path.abspath(tmp3), s, "") for s in ("A", "B")], core._roots(sel3)
 idx3.update(sel3, lambda **k: None, ev)
 assert idx3.count(sel3) == 2 and idx3.count(tmp3 + "/C") == 0
 assert [os.path.basename(r["path"]) for r in idx3.search(sel3, "rot", min_score=0.5)] == ["A.jpg"]
