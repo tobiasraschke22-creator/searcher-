@@ -44,4 +44,4 @@ except urllib.error.HTTPError as e: assert e.code == 403
 app.ROOTS.clear()
 try: call("/thumb"); assert 0
 except urllib.error.HTTPError as e: assert e.code == 403   # außerhalb gewählter Ordner
-print("ALLE TESTS OK"); shutil.rmtree(tmp)
+print("ALLE TESTS OK"); srv.shutdown(); idx.db.close(); shutil.rmtree(tmp, ignore_errors=True)
