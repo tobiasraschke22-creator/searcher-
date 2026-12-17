@@ -1,5 +1,5 @@
 """Kernlogik: Dateisuche, Bild-Index (CLIP), Kopieren. Keine GUI-Abhängigkeiten."""
-import os, sqlite3, threading, shutil, time, logging, json
+import os, sqlite3, threading, shutil, time, logging, json, hashlib
 import meta as metamod
 from concurrent.futures import ThreadPoolExecutor
 
@@ -93,6 +93,8 @@ def load_for_embedding(path):
         return None
 
 
+FACE_W = 132   # pro Gesicht: 4 Werte Rahmen + 128 Werte Vektor
+
 FACE_MODELS = {
     "yunet.onnx": "face_detection_yunet/face_detection_yunet_2023mar.onnx",
     "sface.onnx": "face_recognition_sface/face_recognition_sface_2021dec.onnx",
@@ -139,9 +141,15 @@ class FaceModel:
         return v / (np.linalg.norm(v) + 1e-9)
 
     def all_vectors(self, bgr):
+        """Pro Gesicht 132 float32: Box [x,y,w,h] (0..1 des Bildes) + 128er-Vektor. Kein Gesicht: leerer Blob."""
         import numpy as np
+        H, W = bgr.shape[:2]
         fs = [f for f in self.detect(bgr) if min(f[2], f[3]) >= 24]  # winzige Gesichter sind unzuverlässig
-        return b"".join(self.vector(bgr, f).tobytes() for f in fs) if fs else b""  # kein Gesicht: leerer Eintrag, wird bei der Suche übersprungen
+        rows = []
+        for f in fs:
+            box = np.clip(np.array([f[0] / W, f[1] / H, f[2] / W, f[3] / H], dtype="float32"), 0, 1)
+            rows.append(np.concatenate([box, self.vector(bgr, f)]).astype("float32"))
+        return np.concatenate(rows).tobytes() if rows else b""  # leer: wird bei der Suche übersprungen
 
     def face_in_region(self, bgr, rect):
         """Gesicht im markierten Bereich (x,y,w,h); ohne Rahmen das größte Gesicht im Bild."""
@@ -204,8 +212,12 @@ class Index:
         self.lock = threading.Lock()
         with self.lock:
             self.db.execute("CREATE TABLE IF NOT EXISTS img(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
-            self.db.execute("CREATE TABLE IF NOT EXISTS face(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
-            self.db.execute("CREATE TABLE IF NOT EXISTS meta(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS face2(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS meta2(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS person_names(name TEXT, path TEXT, idx INT, PRIMARY KEY(path, idx))")
+            # alte Tabellen (ohne GPS bzw. ohne Gesichtsposition) werden nicht mehr gebraucht
+            for old in ("meta", "face"):
+                self.db.execute(f"DROP TABLE IF EXISTS {old}")
             self.db.commit()
 
     def _load_with_progress(self, progress, found):
@@ -287,12 +299,12 @@ class Index:
 
     def update_meta(self, root, progress, stop):
         """Aufnahmedatum, Kamera, Titel aller Bilder (schnell, nur Dateikopf wird gelesen)."""
-        self._sync(root, "meta", progress, stop, "Lese Aufnahmedaten (EXIF) …", metamod.read_image_meta,
+        self._sync(root, "meta2", progress, stop, "Lese Aufnahmedaten (EXIF) …", metamod.read_image_meta,
                    lambda ms: [json.dumps(m, ensure_ascii=False).encode() for m in ms], B=64)
 
     def meta_map(self, root):
         with self.lock:
-            rows = self.db.execute("SELECT path,size,v FROM meta WHERE inroots(path, ?) AND length(v)>0",
+            rows = self.db.execute("SELECT path,size,v FROM meta2 WHERE inroots(path, ?) AND length(v)>0",
                                    (_roots_json(root),)).fetchall()
         out = {}
         for p, size, v in rows:
@@ -306,6 +318,11 @@ class Index:
         mm = self.meta_map(root)
         for r in results:
             r.update(mm.get(r["path"]) or metamod.read_image_meta(r["path"]))
+            if "size" not in r:
+                try:
+                    r["size"] = os.path.getsize(r["path"])
+                except OSError:
+                    r["size"] = 0
         return results
 
     def list_images(self, root):
@@ -313,7 +330,7 @@ class Index:
 
     def count_meta(self, root):
         with self.lock:
-            return self.db.execute("SELECT COUNT(*) FROM meta WHERE inroots(path, ?)",
+            return self.db.execute("SELECT COUNT(*) FROM meta2 WHERE inroots(path, ?)",
                                    (_roots_json(root),)).fetchone()[0]
 
     def update(self, root, progress, stop):
@@ -329,7 +346,7 @@ class Index:
     def update_faces(self, root, progress, stop):
         """Gesichts-Index: pro Bild alle gefundenen Gesichter als 128er-Vektoren (leer = kein Gesicht)."""
         fm = faces()
-        self._sync(root, "face", progress, stop, "Analysiere Gesichter (einmalig, kann dauern)",
+        self._sync(root, "face2", progress, stop, "Analysiere Gesichter (einmalig, kann dauern)",
                    load_for_faces, lambda ims: [fm.all_vectors(im) for im in ims], B=16)
 
     def _search_vec(self, root, table, q, limit, min_score, per_face=False):
@@ -341,12 +358,17 @@ class Index:
             log.warning("Suche in %s: keine analysierten Bilder (%s) im Index", root, table)
             return []
         q = q.astype("float32")
+        idx = None
         if per_face:  # bester Treffer unter allen Gesichtern eines Bildes
-            s = np.array([float((np.frombuffer(v, dtype="float32").reshape(-1, 128) @ q).max()) for _, v in rows])
+            s, idx = np.zeros(len(rows), dtype="float32"), np.zeros(len(rows), dtype=int)
+            for n, (_, v) in enumerate(rows):
+                sc = np.frombuffer(v, dtype="float32").reshape(-1, FACE_W)[:, 4:] @ q
+                idx[n] = int(sc.argmax()); s[n] = sc[idx[n]]
         else:
             s = np.vstack([np.frombuffer(v, dtype="float32") for _, v in rows]) @ q
         order = np.argsort(-s)[:limit]
-        res = [{"path": rows[i][0], "score": float(s[i])} for i in order if s[i] >= min_score]
+        res = [{"path": rows[i][0], "score": float(s[i]), **({"face_idx": int(idx[i])} if per_face else {})}
+               for i in order if s[i] >= min_score]
         log.info("Suche (%s): %d Bilder verglichen, bester Wert %.3f, %d Treffer ab Schwelle %.2f",
                  table, len(rows), float(s.max()), len(res), min_score)
         return res
@@ -355,12 +377,165 @@ class Index:
         return self._search_vec(root, "img", self.emb.images([pil_crop])[0], limit, min_score)
 
     def search_face(self, root, face_vec, limit=300, min_score=0.36):
-        return self._search_vec(root, "face", face_vec, limit, min_score, per_face=True)
+        return self._search_vec(root, "face2", face_vec, limit, min_score, per_face=True)
 
     def count_faces(self, root):
         with self.lock:
-            return self.db.execute("SELECT COUNT(*) FROM face WHERE inroots(path, ?)",
+            return self.db.execute("SELECT COUNT(*) FROM face2 WHERE inroots(path, ?)",
                                    (_roots_json(root),)).fetchone()[0]
+
+    def forget(self, paths):
+        """Einträge gelöschter/verschobener Dateien aus allen Index-Tabellen entfernen."""
+        paths = [(p,) for p in paths]
+        with self.lock:
+            for t in ("img", "face2", "meta2"):
+                self.db.executemany(f"DELETE FROM {t} WHERE path=?", paths)
+            self.db.executemany("DELETE FROM person_names WHERE path=?", paths)
+            self.db.commit()
+
+    def faces_of(self, path):
+        """Gesichter eines Bildes als (n, 132)-Array (Box + Vektor) oder None, wenn nicht im Index."""
+        with self.lock:
+            r = self.db.execute("SELECT v FROM face2 WHERE path=?", (path,)).fetchone()
+        return None if r is None else self.np.frombuffer(r[0], dtype="float32").reshape(-1, FACE_W)
+
+    def date_of(self, path):
+        """Aufnahmedatum "JJJJ-MM-TT HH:MM:SS" aus dem Index, sonst direkt aus der Datei gelesen."""
+        with self.lock:
+            r = self.db.execute("SELECT v FROM meta2 WHERE path=? AND length(v)>0", (path,)).fetchone()
+        if r:
+            try:
+                return json.loads(r[0]).get("date") or ""
+            except ValueError:
+                pass
+        return file_date(path)
+
+    def decorate(self, root, paths):
+        """Ergebnis-Elemente (Metadaten + Größe) für Bilder und Videos."""
+        mm = self.meta_map(root)
+        out = []
+        for p in paths:
+            if os.path.splitext(p)[1].lower() in VIDEO_EXT:
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                m = metamod.read_video_meta(p)
+                out.append({"path": p, "size": st.st_size, "mtime": st.st_mtime, **m, "w": 0, "h": 0})
+            else:
+                m = mm.get(p) or metamod.read_image_meta(p)
+                if "size" not in m:
+                    try:
+                        m = dict(m, size=os.path.getsize(p))
+                    except OSError:
+                        continue
+                out.append({"path": p, **m})
+        return out
+
+    def duplicates(self, root, mode, threshold, progress, stop):
+        """Gruppen identischer (exact) bzw. sehr ähnlicher (similar, nur Bilder) Dateien; pro Gruppe genau ein keep."""
+        if mode == "similar":
+            with self.lock:
+                rows = self.db.execute("SELECT path,v FROM img WHERE inroots(path, ?) AND length(v)>0",
+                                       (_roots_json(root),)).fetchall()
+            if not rows:
+                raise ValueError("Bitte zuerst die Bilder analysieren lassen")
+            X = self.np.vstack([self.np.frombuffer(v, dtype="float32") for _, v in rows])
+            log.info("Ähnliche Bilder: vergleiche %d Bilder (Schwelle %.2f)", len(rows), threshold)
+            labels = similar_groups(X, threshold, progress, stop)
+            by = {}
+            for (p, _), l in zip(rows, labels):
+                by.setdefault(int(l), []).append(p)
+            groups = [g for g in by.values() if len(g) > 1]
+        else:
+            groups = exact_duplicates(root, progress, stop)
+        progress(phase="Lese Dateiinformationen …", done=0, total=len(groups), unit="Gruppen")
+        out = []
+        for n, g in enumerate(groups):
+            items = self.decorate(root, g)
+            if len(items) < 2:
+                continue
+            best = min(items, key=lambda i: (-(i.get("w") or 0) * (i.get("h") or 0), i.get("date") or "9999",
+                                             len(i["path"]), i["path"]))
+            for i in items:
+                i["keep"] = i is best
+            out.append(items)
+            if n % 50 == 0:
+                progress(done=n)
+        out.sort(key=lambda g: (-len(g), g[0]["path"]))
+        log.info("Duplikate (%s): %d Gruppen, %d überzählige Dateien", mode, len(out), sum(len(g) - 1 for g in out))
+        progress(phase="Fertig", done=len(groups), total=len(groups))
+        return {"groups": out}
+
+    def people(self, root, min_photos, progress, stop, thr=0.45, merge=0.6):
+        """Gesichter aller Fotos zu Personen gruppieren. Liefert (Personenliste, {id: [(pfad, idx), ...]})."""
+        np = self.np
+        progress(phase="Lade Gesichter …", done=0, total=0, unit="")
+        with self.lock:
+            rows = self.db.execute("SELECT path,v FROM face2 WHERE inroots(path, ?) AND length(v)>0",
+                                   (_roots_json(root),)).fetchall()
+            anchors = {(p, i): n for n, p, i in self.db.execute("SELECT name,path,idx FROM person_names")}
+        paths, fidx, blocks = [], [], []
+        for pi, (p, v) in enumerate(rows):
+            a = np.frombuffer(v, dtype="float32").reshape(-1, FACE_W)
+            blocks.append(a)
+            paths += [pi] * len(a); fidx += range(len(a))
+        if not blocks:
+            return [], {}
+        A = np.concatenate(blocks)
+        paths, fidx = np.array(paths), np.array(fidx)
+        boxes, V = A[:, :4], np.ascontiguousarray(A[:, 4:])
+        log.info("Personen: %d Gesichter in %d Fotos werden gruppiert", len(V), len(rows))
+        area = boxes[:, 2] * boxes[:, 3]
+        labels, cent = cluster_vectors(V, np.argsort(-area), thr, merge, progress, stop)
+        if stop.is_set():
+            return [], {}
+        names = {}   # Cluster -> Name aus Anker-Gesichtern (häufigster Name)
+        for n in range(len(V)):
+            nm = anchors.get((rows[paths[n]][0], int(fidx[n])))
+            if nm:
+                names.setdefault(int(labels[n]), []).append(nm)
+        by_name = {}
+        for c, l in names.items():
+            nm = max(set(l), key=l.count)
+            by_name.setdefault(nm, []).append(c)
+        for nm, cs in by_name.items():   # gleicher Name = gleiche Person: Cluster zusammenführen
+            for c in cs[1:]:
+                labels[labels == c] = cs[0]
+        cname = {cs[0]: nm for nm, cs in by_name.items()}
+        people = []
+        for c in np.unique(labels):
+            m = np.nonzero(labels == c)[0]
+            ph = sorted({rows[paths[n]][0] for n in m})
+            if len(ph) < min_photos and int(c) not in cname:
+                continue
+            cen = V[m].sum(0); cen /= (np.linalg.norm(cen) + 1e-9)
+            sim = V[m] @ cen
+            ok = sim >= max(thr, float(np.median(sim)) * 0.9) if len(m) > 3 else sim >= -1
+            cand = m[ok] if ok.any() else m
+            n0 = cand[int(np.argmax(area[cand] * sim[np.searchsorted(m, cand)]))]
+            people.append({"name": cname.get(int(c), ""), "count": len(ph),
+                           "cover": {"path": rows[paths[n0]][0], "idx": int(fidx[n0]),
+                                     "box": [round(float(x), 4) for x in boxes[n0]]},
+                           "paths": ph, "_m": [(rows[paths[n]][0], int(fidx[n])) for n in m]})
+        people.sort(key=lambda p: (-p["count"], p["cover"]["path"]))
+        members = {}
+        for i, p in enumerate(people):
+            p["id"] = i
+            members[i] = p.pop("_m")
+        log.info("Personen: %d Gruppen gefunden (%d benannt)", len(people), sum(1 for p in people if p["name"]))
+        progress(phase="Fertig", done=len(people), total=len(people), unit="")
+        return people, members
+
+    def set_person_name(self, path, idx, name, members=()):
+        """Name dauerhaft an ein Gesicht (Anker) hängen; leerer Name entfernt ihn. members = alle Gesichter der Person."""
+        name = (name or "").strip()
+        with self.lock:
+            self.db.executemany("DELETE FROM person_names WHERE path=? AND idx=?", [(p, i) for p, i in members])
+            self.db.execute("DELETE FROM person_names WHERE path=? AND idx=?", (path, idx))
+            if name:
+                self.db.execute("INSERT INTO person_names VALUES(?,?,?)", (name, path, idx))
+            self.db.commit()
 
     def search(self, root, query, limit=200, min_score=0.20):
         return self._search_vec(root, "img", self.emb.text(query), limit, min_score)
@@ -396,6 +571,13 @@ def _inroots(path, roots_json):
     return 1 if path and path.startswith(pre) else 0
 
 
+def file_date(path):
+    """Datum einer beliebigen Datei (EXIF / Video / Dateiname / Änderungsdatum)."""
+    if os.path.splitext(path)[1].lower() in VIDEO_EXT:
+        return metamod.read_video_meta(path)["date"]
+    return metamod.read_image_meta(path)["date"]
+
+
 def find_videos(root, name_filter, stop, progress=lambda **k: None):
     out = []
     q = (name_filter or "").lower().strip()
@@ -404,33 +586,215 @@ def find_videos(root, name_filter, stop, progress=lambda **k: None):
     for p, size, mt in walk_files(root, VIDEO_EXT, stop):
         if q and q not in p.lower():
             continue
-        out.append(dict({"path": p, "size": size, "mtime": mt}, **metamod.read_video_meta(p)))
-        if len(out) % 50 == 0:
+        try:
+            m = metamod.read_video_meta(p)
+        except Exception as e:
+            log.warning("Videodaten nicht lesbar: %s (%s: %s)", p, type(e).__name__, e)
+            m = {"date": metamod._fallback(p)[0], "src": "Änderungsdatum", "dur": 0, "w": 0, "h": 0}
+        out.append(dict({"path": p, "size": size, "mtime": mt}, **m))
+        if len(out) % 20 == 0:
             progress(found=len(out))
     out.sort(key=lambda x: x["date"], reverse=True)
     log.info("%d Videos gefunden (%.1f GB) in %.1f s", len(out), sum(x["size"] for x in out) / 1e9, time.time() - t)
     return out
 
 
-def copy_files(paths, dest, progress, stop):
-    """Kopiert Dateien nach dest; bei Namenskonflikt wird (2), (3) … angehängt. Originale bleiben unverändert."""
-    log.info("Kopiere %d Dateien nach %s", len(paths), dest)
+# ---------- Duplikate ----------
+def _sha1(path, limit=None):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        if limit:
+            h.update(f.read(limit))
+        else:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+    return h.digest()
+
+
+def exact_duplicates(root, progress, stop):
+    """Byte-identische Bilder/Videos: erst Dateigröße, dann SHA-1 der ersten 64 KB, dann komplett (nur Kandidaten)."""
+    progress(phase="Suche Dateien …", done=0, total=0, unit="")
+    by_size = {}
+    for p, size, _ in walk_files(root, IMAGE_EXT | VIDEO_EXT, stop):
+        if size > 0:
+            by_size.setdefault(size, []).append(p)
+    cand = [(s, ps) for s, ps in by_size.items() if len(ps) > 1]
+    n_files = sum(len(ps) for _, ps in cand)
+    log.info("Duplikate: %d Dateigrößen mit mehreren Dateien (%d Kandidaten)", len(cand), n_files)
+    done, groups, stage2 = 0, [], []
+    progress(phase="Prüfe Dateianfänge …", done=0, total=n_files, unit="Dateien")
+    for size, ps in cand:
+        if stop.is_set():
+            return groups
+        heads = {}
+        for p in ps:
+            try:
+                heads.setdefault(_sha1(p, 65536), []).append(p)
+            except OSError as e:
+                log.warning("Datei nicht lesbar (Duplikatsuche): %s (%s)", p, e)
+        done += len(ps)
+        for g in heads.values():
+            if len(g) > 1:
+                (groups if size <= 65536 else stage2).append(g)   # bis 64 KB ist der Anfang schon die ganze Datei
+        progress(done=done, found=len(groups))
+    total2 = sum(len(g) for g in stage2)
+    done = 0
+    progress(phase="Vergleiche Dateien vollständig …", done=0, total=total2, unit="Dateien")
+    for g in stage2:
+        if stop.is_set():
+            break
+        full = {}
+        for p in g:
+            try:
+                full.setdefault(_sha1(p), []).append(p)
+            except OSError as e:
+                log.warning("Datei nicht lesbar (Duplikatsuche): %s (%s)", p, e)
+        groups += [x for x in full.values() if len(x) > 1]
+        done += len(g)
+        progress(done=done, found=len(groups))
+    return groups
+
+
+def _find(parent, i):
+    while parent[i] != i:
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    return i
+
+
+def similar_groups(X, thr, progress, stop, B=256):
+    """Zeilen von X (normiert) mit Kosinus >= thr zu Gruppen verbinden (blockweise, nur j>i). Liefert Gruppennummern."""
+    import numpy as np
+    n = len(X)
+    parent = list(range(n))
+    for i0 in range(0, n, B):
+        if stop is not None and stop.is_set():
+            break
+        i1 = min(i0 + B, n)
+        S = X[i0:i1] @ X[i0:].T
+        b = i1 - i0
+        S[:, :b][np.tril_indices(b)] = -1   # nur j > i
+        ii, jj = np.nonzero(S >= thr)
+        for a, c in zip((ii + i0).tolist(), (jj + i0).tolist()):
+            ra, rc = _find(parent, a), _find(parent, c)
+            if ra != rc:
+                parent[rc] = ra
+        progress(done=i1, total=n, unit="Bilder")
+    return np.array([_find(parent, i) for i in range(n)])
+
+
+def cluster_vectors(V, order, thr, merge, progress, stop, B=512):
+    """Leader-Clustering mit laufenden Zentroiden (größte Gesichter zuerst), eine Verfeinerung, dann Zentroide
+    mit Ähnlichkeit >= merge zusammenführen. Liefert (Labels 0..K-1, Zentroide)."""
+    import numpy as np
+    N, D = V.shape
+    C = np.zeros((256, D), dtype="float32"); Ssum = np.zeros_like(C); K = 0
+    labels = np.full(N, -1, dtype=int)
+    progress(phase="Gruppiere Gesichter …", done=0, total=N, unit="Gesichter")
+    for b0 in range(0, N, B):
+        if stop is not None and stop.is_set():
+            break
+        ids = order[b0:b0 + B]
+        X = V[ids]; K0 = K
+        if K:
+            Sm = X @ C[:K].T
+            best = Sm.argmax(1); bs = Sm[np.arange(len(ids)), best]
+        else:
+            best, bs = np.zeros(len(ids), dtype=int), np.full(len(ids), -2.0)
+        for k, i in enumerate(ids):
+            c = int(best[k]) if bs[k] >= thr else -1
+            if c < 0 and K > K0:   # passt zu einer in diesem Block neu angelegten Gruppe?
+                sc = C[K0:K] @ X[k]; j = int(sc.argmax())
+                if sc[j] >= thr:
+                    c = K0 + j
+            if c < 0:
+                if K == len(C):
+                    C = np.vstack([C, np.zeros_like(C)]); Ssum = np.vstack([Ssum, np.zeros_like(Ssum)])
+                c = K; K += 1
+            Ssum[c] += X[k]; labels[i] = c
+            if c >= K0:
+                C[c] = Ssum[c] / (np.linalg.norm(Ssum[c]) + 1e-9)
+        C[:K0] = Ssum[:K0] / (np.linalg.norm(Ssum[:K0], axis=1, keepdims=True) + 1e-9)
+        progress(done=min(b0 + B, N))
+    C = C[:K]
+    if not K:
+        return labels, C
+    for _ in range(2):   # Verfeinerung: jedes Gesicht zur nächsten Gruppe, Zentroide neu berechnen
+        for b0 in range(0, N, 4096):
+            labels[b0:b0 + 4096] = (V[b0:b0 + 4096] @ C.T).argmax(1)
+        Ssum = np.zeros_like(C); np.add.at(Ssum, labels, V)
+        used = np.nonzero(np.linalg.norm(Ssum, axis=1) > 0)[0]
+        remap = np.full(len(C), -1); remap[used] = np.arange(len(used))
+        labels = remap[labels]; C = Ssum[used] / np.linalg.norm(Ssum[used], axis=1, keepdims=True)
+    if len(C) > 1:   # ähnliche Zentroide = dieselbe Person
+        g = similar_groups(C, merge, lambda **k: None, None)
+        _, g = np.unique(g, return_inverse=True)
+        labels = g[labels]
+        Ssum = np.zeros((g.max() + 1, D), dtype="float32"); np.add.at(Ssum, labels, V)
+        C = Ssum / np.linalg.norm(Ssum, axis=1, keepdims=True)
+    return labels, C
+
+
+# ---------- Kopieren / Verschieben ----------
+MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
+          "November", "Dezember"]
+LAYOUTS = ("flat", "year", "year_month", "year_month_day")
+
+
+def target_folder(dest, layout, date):
+    """Unterordner nach Datum "JJJJ-MM-TT HH:MM:SS": 2019 / 2019-06 Juni / 2019-06-12; ohne Datum "Ohne Datum"."""
+    if layout == "flat":
+        return dest
+    try:
+        y, m, d = int(date[0:4]), int(date[5:7]), int(date[8:10])
+        MONATE[m - 1]
+    except (ValueError, IndexError, TypeError):
+        return os.path.join(dest, "Ohne Datum")
+    parts = [f"{y:04d}"]
+    if layout in ("year_month", "year_month_day"):
+        parts.append(f"{y:04d}-{m:02d} {MONATE[m - 1]}")
+    if layout == "year_month_day":
+        parts.append(f"{y:04d}-{m:02d}-{d:02d}")
+    return os.path.join(dest, *parts)
+
+
+def copy_files(paths, dest, progress, stop, layout="flat", rename=False, move=False, date_of=None, moved=None):
+    """Kopiert (oder verschiebt) Dateien nach dest, optional in Datums-Unterordner und mit Datum als Dateiname.
+    Namenskonflikte: " (2)" bzw. bei rename "_2". Verschobene Originalpfade werden an moved (Liste) angehängt."""
+    if layout not in LAYOUTS:
+        raise ValueError(f"Unbekanntes Layout: {layout}")
+    date_of = date_of or file_date
+    log.info("%s %d Dateien nach %s (Ordner: %s, umbenennen: %s)", "Verschiebe" if move else "Kopiere",
+             len(paths), dest, layout, rename)
     os.makedirs(dest, exist_ok=True)
     errors, copied = [], 0
     for i, src in enumerate(paths):
         if stop.is_set():
             break
-        base, ext = os.path.splitext(os.path.basename(src))
-        target, n = os.path.join(dest, base + ext), 2
-        while os.path.exists(target):
-            target = os.path.join(dest, f"{base} ({n}){ext}")
-            n += 1
+        target = src
         try:
-            shutil.copy2(src, target)
+            date = date_of(src) if (layout != "flat" or rename) else ""
+            folder = target_folder(dest, layout, date)
+            os.makedirs(folder, exist_ok=True)
+            base, ext = os.path.splitext(os.path.basename(src))
+            sep = " (%d)"
+            if rename and date:
+                base, ext, sep = date[:10] + "_" + date[11:].replace(":", ""), ext.lower(), "_%d"
+            target, n = os.path.join(folder, base + ext), 2
+            while os.path.exists(target):
+                target = os.path.join(folder, base + (sep % n) + ext)
+                n += 1
+            if move:
+                shutil.move(src, target)
+                if moved is not None:
+                    moved.append(src)
+            else:
+                shutil.copy2(src, target)
             copied += 1
         except Exception as e:
             errors.append(f"{src}: {e}")
-            log.error("Kopieren fehlgeschlagen: %s -> %s (%s: %s)", src, target, type(e).__name__, e)
+            log.error("%s fehlgeschlagen: %s -> %s (%s: %s)", "Verschieben" if move else "Kopieren", src, target,
+                      type(e).__name__, e)
         progress(done=i + 1, total=len(paths), copied=copied, errors=errors)
-    log.info("Kopieren fertig: %d kopiert, %d Fehler", copied, len(errors))
+    log.info("Fertig: %d %s, %d Fehler", copied, "verschoben" if move else "kopiert", len(errors))
     return copied, errors

@@ -1,9 +1,9 @@
 """Bildsucher – lokale App. Start: python app.py  (öffnet den Browser auf 127.0.0.1)."""
-import os, sys, json, io, threading, secrets, webbrowser, string, hashlib, base64
+import os, sys, json, io, threading, secrets, webbrowser, string, hashlib, base64, subprocess, mimetypes
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 import logging, logging.handlers, collections, platform, traceback, time
-import core
+import core, meta as metamod
 
 # ---------- Protokoll (Konsole in der App + Datei daten/bildsucher.log) ----------
 LOG_LINES = collections.deque(maxlen=5000)   # (nr, level, text)
@@ -71,6 +71,7 @@ TOKEN = secrets.token_urlsafe(16)
 EMB = core.Embedder()
 INDEX = None
 ROOTS = set()            # nur Ordner, die der Nutzer gewählt hat, sind lesbar
+PEOPLE_MEMBERS = {}       # Personen-Nr. -> [(pfad, idx)] des letzten Laufs
 JOBS = {}                # name -> dict (Status)
 STOPS = {}
 THUMB_DIR = os.path.join(os.path.dirname(core.DB_PATH), "thumbs")
@@ -91,6 +92,38 @@ def allowed(path):
 
 class UserError(Exception):
     pass
+
+
+class NotFound(Exception):
+    pass
+
+
+def trash_file(path):
+    from send2trash import send2trash
+    send2trash(path)
+
+
+_NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+
+def open_path(path):
+    """Datei mit dem Standardprogramm öffnen."""
+    if os.name == "nt":
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def reveal_path(path):
+    """Ordner im Dateimanager öffnen und die Datei markieren (Linux: nur den Ordner)."""
+    if os.name == "nt":
+        subprocess.Popen(f'explorer /select,"{path}"', **_NOWIN)   # explorer liefert immer Exit-Code 1
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", path], stdin=subprocess.DEVNULL)
+    else:
+        subprocess.Popen(["xdg-open", os.path.dirname(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
 
 
 def take_roots(data):
@@ -166,6 +199,77 @@ def thumb(path, size):
         return f.read()
 
 
+def _cached(key, make):
+    cp = os.path.join(THUMB_DIR, key + ".jpg")
+    if not os.path.exists(cp):
+        data = make()
+        tmp = cp + f".{threading.get_ident()}.tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, cp)
+    with open(cp, "rb") as f:
+        return f.read()
+
+
+def facethumb(path, idx, size):
+    """Quadratischer Ausschnitt um das Gesicht idx (Rand ~40 %)."""
+    from PIL import Image, ImageOps
+    fa = index().faces_of(path)
+    if fa is None or not 0 <= idx < len(fa):
+        raise NotFound("Gesicht nicht im Index")
+    key = hashlib.md5(f"face|{path}|{os.path.getmtime(path)}|{idx}|{size}".encode()).hexdigest()
+
+    def make():
+        im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        W, H = im.size
+        x, y, w, h = fa[idx][:4]
+        side = min(max(w * W, h * H) * 1.8, W, H)
+        cx = min(max(x * W + w * W / 2, side / 2), W - side / 2)
+        cy = min(max(y * H + h * H / 2, side / 2), H - side / 2)
+        im = im.crop((round(cx - side / 2), round(cy - side / 2), round(cx + side / 2), round(cy + side / 2)))
+        im = im.resize((size, size), Image.LANCZOS)
+        b = io.BytesIO(); im.save(b, "JPEG", quality=85)
+        return b.getvalue()
+    return _cached(key, make)
+
+
+def vthumb(path, size):
+    """Standbild eines Videos (ffmpeg); NotFound ohne ffmpeg oder wenn kein Bild möglich ist."""
+    from PIL import Image
+    if not metamod.ffmpeg_exe():
+        raise NotFound("ffmpeg nicht verfügbar")
+    key = hashlib.md5(f"video|{path}|{os.path.getmtime(path)}|{size}".encode()).hexdigest()
+
+    def make():
+        raw = metamod.video_frame(path, metamod.read_video_meta(path)["dur"])
+        if not raw:
+            raise NotFound("Kein Vorschaubild möglich")
+        im = Image.open(io.BytesIO(raw)).convert("RGB")
+        im.thumbnail((size, size))
+        b = io.BytesIO(); im.save(b, "JPEG", quality=82)
+        return b.getvalue()
+    return _cached(key, make)
+
+
+STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png",
+                ".svg": "image/svg+xml", ".html": "text/html; charset=utf-8", ".json": "application/json",
+                ".woff2": "font/woff2", ".ico": "image/x-icon", ".jpg": "image/jpeg", ".webp": "image/webp"}
+
+
+def static_file(rel):
+    """Datei aus HERE/static; None bei Pfad-Traversal oder fehlender Datei."""
+    base = os.path.realpath(os.path.join(HERE, "static"))
+    p = os.path.realpath(os.path.join(base, *[x for x in unquote(rel).replace("\\", "/").split("/") if x]))
+    try:
+        if os.path.commonpath([p, base]) != base or not os.path.isfile(p):
+            return None
+    except ValueError:   # anderes Laufwerk
+        return None
+    ext = os.path.splitext(p)[1].lower()
+    with open(p, "rb") as f:
+        return f.read(), STATIC_TYPES.get(ext) or mimetypes.guess_type(p)[0] or "application/octet-stream"
+
+
 def ref_search(data):
     """Suche mit Referenzbild: markierter Bereich als Objekt (CLIP) oder als Gesicht (SFace)."""
     from PIL import Image, ImageOps
@@ -203,7 +307,7 @@ class H(BaseHTTPRequestHandler):
     def send(self, code, body, ctype="application/json"):
         if code >= 400 and isinstance(body, dict):
             log.warning("Antwort %d auf %s: %s", code, urlparse(self.path).path, body.get("error"))
-        if isinstance(body, (dict, list)):
+        if isinstance(body, (dict, list, tuple)):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
             body = body.encode()
@@ -218,10 +322,14 @@ class H(BaseHTTPRequestHandler):
         return q.get("t", [""])[0] == TOKEN and self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost")
 
     def do_GET(self):
+        LAST_SEEN[0] = time.time()
         u = urlparse(self.path); q = parse_qs(u.query)
         if u.path == "/":
             with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
                 return self.send(200, f.read().replace("__TOKEN__", TOKEN), "text/html; charset=utf-8")
+        if u.path.startswith("/static/"):
+            f = static_file(u.path[len("/static/"):])
+            return self.send(200, f[0], f[1]) if f else self.send(404, {"error": "not found"})
         if not self.authed(q):
             return self.send(403, {"error": "forbidden"})
         try:
@@ -238,18 +346,32 @@ class H(BaseHTTPRequestHandler):
                 st = {k: v for k, v in JOBS.get(q["job"][0], {}).items() if k != "result"}
                 return self.send(200, st)
             if u.path == "/api/result":
-                return self.send(200, JOBS.get(q["job"][0], {}).get("result") or [])
+                r = JOBS.get(q["job"][0], {}).get("result")
+                return self.send(200, [] if r is None else r)
             if u.path == "/thumb":
                 p = q["path"][0]
                 if not allowed(p):
                     return self.send(403, {"error": "forbidden"})
                 return self.send(200, thumb(p, int(q.get("size", ["220"])[0])), "image/jpeg")
+            if u.path == "/facethumb":
+                p = q["path"][0]
+                if not allowed(p):
+                    return self.send(403, {"error": "forbidden"})
+                return self.send(200, facethumb(p, int(q.get("idx", ["0"])[0]), int(q.get("size", ["160"])[0])), "image/jpeg")
+            if u.path == "/vthumb":
+                p = q["path"][0]
+                if not allowed(p):
+                    return self.send(403, {"error": "forbidden"})
+                return self.send(200, vthumb(p, int(q.get("size", ["320"])[0])), "image/jpeg")
+        except (NotFound, FileNotFoundError) as e:
+            return self.send(404, {"error": str(e)})
         except Exception as e:
             log.warning("Fehler bei %s (%s): %s: %s", u.path, q.get("path", [""])[0], type(e).__name__, e)
             return self.send(500, {"error": str(e)})
         self.send(404, {"error": "not found"})
 
     def do_POST(self):
+        LAST_SEEN[0] = time.time()
         u = urlparse(self.path); q = parse_qs(u.query)
         if not self.authed(q):
             return self.send(403, {"error": "forbidden"})
@@ -292,10 +414,83 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/copy":
                 paths = [p for p in data["paths"] if allowed(p) and os.path.isfile(p)]
                 dest = os.path.abspath(data["dest"])
+                layout, rename, move = data.get("layout", "flat"), bool(data.get("rename")), bool(data.get("move"))
+                if layout not in core.LAYOUTS:
+                    raise UserError("Unbekannte Ordnerstruktur: " + str(layout))
                 if dest in ROOTS:
                     return self.send(400, {"error": "Zielordner darf nicht der durchsuchte Ordner selbst sein"})
-                ok = start_job("copy", lambda pr, stop: core.copy_files(paths, dest, pr, stop))
+
+                def job(pr, stop):
+                    moved = []
+                    try:
+                        n, errs = core.copy_files(paths, dest, pr, stop, layout, rename, move, index().date_of, moved)
+                        return {"copied": n, "errors": errs}
+                    finally:
+                        if moved:
+                            index().forget(moved)
+                ok = start_job("copy", job)
                 return self.send(200, {"started": ok, "count": len(paths)})
+            if u.path == "/api/duplicates":
+                root = take_roots(data)
+                mode = data.get("mode", "exact")
+                if mode not in ("exact", "similar"):
+                    raise UserError("Unbekannter Modus: " + str(mode))
+                thr = float(data.get("threshold", 0.95))
+                if mode == "similar" and not index().count(root):
+                    raise UserError("Bitte zuerst die Bilder analysieren lassen")
+                ok = start_job("dupes", lambda pr, stop: index().duplicates(root, mode, thr, pr, stop))
+                return self.send(200, {"started": ok})
+            if u.path == "/api/trash":
+                done, errors = [], []
+                for p in data.get("paths", []):
+                    p = os.path.abspath(p)
+                    if not allowed(p):
+                        errors.append(f"{p}: nicht im gewählten Ordner")
+                    elif not os.path.isfile(p):
+                        errors.append(f"{p}: Datei nicht gefunden")
+                    else:
+                        try:
+                            trash_file(p)
+                            done.append(p)
+                            log.info("In den Papierkorb verschoben: %s", p)
+                        except Exception as e:
+                            errors.append(f"{p}: {e}")
+                            log.error("Papierkorb fehlgeschlagen: %s (%s: %s)", p, type(e).__name__, e)
+                if done:
+                    index().forget(done)
+                return self.send(200, {"trashed": len(done), "trashed_paths": done, "errors": errors})
+            if u.path in ("/api/open", "/api/reveal"):
+                p = os.path.abspath(data["path"])
+                if not allowed(p):
+                    return self.send(403, {"error": "forbidden"})
+                if not os.path.exists(p):
+                    raise UserError("Datei nicht gefunden: " + p)
+                (open_path if u.path == "/api/open" else reveal_path)(p)
+                return self.send(200, {"ok": True})
+            if u.path == "/api/people":
+                root = take_roots(data)
+                if not index().count_faces(root):
+                    return self.send(200, {"need": "faces"})
+                mp = max(1, int(data.get("min_photos", 2)))
+
+                def job(pr, stop):
+                    people, members = index().people(root, mp, pr, stop)
+                    PEOPLE_MEMBERS.clear(); PEOPLE_MEMBERS.update(members)
+                    return {"people": people}
+                return self.send(200, {"started": start_job("people", job)})
+            if u.path == "/api/person_name":
+                p = os.path.abspath(data["path"]); idx = int(data.get("idx", 0)); name = str(data.get("name", "")).strip()
+                if not allowed(p):
+                    return self.send(403, {"error": "forbidden"})
+                pid = next((k for k, m in PEOPLE_MEMBERS.items() if (p, idx) in m), None)
+                index().set_person_name(p, idx, name, PEOPLE_MEMBERS.get(pid, ()))
+                res = JOBS.get("people", {}).get("result")
+                if res and pid is not None:   # gespeichertes Ergebnis aktuell halten
+                    for person in res["people"]:
+                        if person["id"] == pid:
+                            person["name"] = name
+                log.info("Person benannt: %s (%s #%d) -> %r", pid, p, idx, name)
+                return self.send(200, {"ok": True})
             if u.path == "/api/stop":
                 if data["job"] in STOPS: STOPS[data["job"]].set()
                 return self.send(200, {})
@@ -305,6 +500,53 @@ class H(BaseHTTPRequestHandler):
             log.error("Fehler bei %s:\n%s", u.path, traceback.format_exc())
             return self.send(500, {"error": f"{type(e).__name__}: {e} (Details im Protokoll)"})
         self.send(404, {"error": "not found"})
+
+
+LAST_SEEN = [time.time()]
+
+
+def idle_watch(srv):
+    """Beendet das Programm, wenn das App-Fenster seit 3 Minuten zu ist und nichts mehr läuft."""
+    while True:
+        time.sleep(30)
+        busy = any(j.get("running") for j in JOBS.values())
+        if not busy and time.time() - LAST_SEEN[0] > 180 and "--no-browser" not in sys.argv:
+            log.info("Kein Fenster mehr offen – Programm wird beendet")
+            os._exit(0)
+
+
+def _browser_exe():
+    import shutil as _sh
+    cands = []
+    if os.name == "nt":
+        for env in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if base:
+                cands += [os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+                          os.path.join(base, "Google", "Chrome", "Application", "chrome.exe")]
+    elif sys.platform == "darwin":
+        cands += ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    else:
+        cands += [_sh.which(n) or "" for n in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge")]
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
+def open_window(url):
+    """Eigenes App-Fenster (Edge/Chrome ohne Adressleiste); sonst normaler Browser-Tab."""
+    exe = None if "--browser" in sys.argv else _browser_exe()
+    if exe:
+        try:
+            import subprocess
+            prof = os.path.join(core.DATA_DIR, "fenster")
+            subprocess.Popen([exe, f"--app={url}", "--window-size=1440,920", f"--user-data-dir={prof}",
+                              "--no-first-run", "--no-default-browser-check"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            log.info("App-Fenster geöffnet mit %s", exe)
+            return
+        except Exception as e:
+            log.warning("App-Fenster ging nicht (%s) – öffne Browser-Tab", e)
+    webbrowser.open(url)
 
 
 def main():
@@ -318,7 +560,8 @@ def main():
     print("Bildsucher läuft:", url, flush=True)
     print("Dieses Fenster offen lassen. Zum Beenden einfach schließen.", flush=True)
     if "--no-browser" not in sys.argv:
-        webbrowser.open(url)
+        open_window(url)
+    threading.Thread(target=idle_watch, args=(srv,), daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

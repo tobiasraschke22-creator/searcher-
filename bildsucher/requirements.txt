@@ -2,3 +2,5 @@ sentence-transformers>=3.0
 Pillow>=10.0
 pillow-heif>=0.16   # optional: HEIC/HEIF-Fotos (iPhone)
 opencv-python-headless>=4.8   # Gesichtserkennung
+send2trash>=1.8   # Papierkorb statt endgültigem Löschen
+imageio-ffmpeg>=0.5   # ffmpeg-Programm für Video-Vorschaubilder und Videodaten (AVI, MKV …)
