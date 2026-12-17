@@ -14,6 +14,9 @@ if getattr(sys, "frozen", False):
     # Portable .exe: alles (Index, Vorschaubilder, KI-Modelle) im Ordner "daten" neben der exe
     DATA_DIR = os.path.join(os.path.dirname(sys.executable), "daten")
     os.environ.setdefault("HF_HOME", os.path.join(DATA_DIR, "modelle"))
+    if os.path.isdir(os.path.join(DATA_DIR, "modelle", "hub")):
+        # Modelle liegen bei: nie ins Internet gehen (Firmen-Firewalls lassen sonst alles hängen)
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
 else:
     DATA_DIR = os.path.join(os.path.expanduser("~"), ".bildsucher")
 DB_PATH = os.path.join(DATA_DIR, "index.db")
@@ -82,10 +85,34 @@ class Index:
             self.db.execute("CREATE TABLE IF NOT EXISTS img(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
             self.db.commit()
 
+    def _load_with_progress(self, progress, found):
+        """Lädt das Modell; ein Download (~1,1 GB) wird über die wachsende Cache-Größe als Fortschritt gemeldet."""
+        try:
+            from huggingface_hub.constants import HF_HUB_CACHE
+        except Exception:
+            HF_HUB_CACHE = None
+        size = lambda: sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(HF_HUB_CACHE or "")
+                           for f in fs if os.path.isfile(os.path.join(dp, f)))
+        start = size() if HF_HUB_CACHE else 0
+        done_ev = threading.Event()
+
+        def watch():
+            while not done_ev.wait(1):
+                mb = (size() - start) // 1048576
+                if mb > 5:
+                    progress(phase="Lade KI-Modell herunter (einmalig) …", done=min(mb, 1150), total=1150,
+                             unit="MB", found=found)
+        progress(phase="Lade KI-Modell …", done=0, total=0, unit="", found=found)
+        threading.Thread(target=watch, daemon=True).start()
+        try:
+            self.emb._load()
+        finally:
+            done_ev.set()
+
     def update(self, root, progress, stop):
         """Indexiert neue/geänderte Bilder unterhalb von root. progress(dict) wird laufend aufgerufen."""
         np = self.np
-        progress(phase="Suche Bilder …", done=0, total=0)
+        progress(phase="Suche Bilder auf dem Laufwerk …", done=0, total=0, unit="")
         files = list(walk_files(root, IMAGE_EXT, stop))
         with self.lock:
             known = {r[0]: (r[1], r[2]) for r in
@@ -99,7 +126,10 @@ class Index:
                 self.db.executemany("DELETE FROM img WHERE path=?", [(p,) for p in gone])
                 self.db.commit()
         total, done, B = len(todo), 0, 32
-        progress(phase="Analysiere Bilder (erster Lauf kann dauern)", done=0, total=total, found=len(files))
+        if total:
+            self._load_with_progress(progress, len(files))
+        progress(phase="Analysiere Bilder (erster Lauf kann dauern)", done=0, total=total, found=len(files), unit="")
+        t0 = time.time()
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
             for i in range(0, total, B):
                 if stop.is_set():
@@ -117,8 +147,9 @@ class Index:
                     self.db.executemany("INSERT OR REPLACE INTO img VALUES(?,?,?,?)", rows + bad)
                     self.db.commit()
                 done += len(chunk)
-                progress(done=done, total=total)
-        progress(phase="Fertig", done=done, total=total, found=len(files))
+                rate = done / max(time.time() - t0, 1e-6)
+                progress(done=done, total=total, rate=round(rate, 1), eta=int((total - done) / rate))
+        progress(phase="Fertig", unit="", done=done, total=total, found=len(files))
 
     def search(self, root, query, limit=200, min_score=0.20):
         np = self.np
@@ -143,13 +174,15 @@ def _like(root):
     return root.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def find_videos(root, name_filter, stop):
+def find_videos(root, name_filter, stop, progress=lambda **k: None):
     out = []
     q = (name_filter or "").lower().strip()
     for p, size, mt in walk_files(root, VIDEO_EXT, stop):
         if q and q not in p.lower():
             continue
         out.append({"path": p, "size": size, "mtime": mt})
+        if len(out) % 50 == 0:
+            progress(found=len(out))
     out.sort(key=lambda x: x["path"].lower())
     return out
 

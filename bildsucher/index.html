@@ -18,7 +18,8 @@ main{padding:16px 20px}.mu{color:var(--mu);font-size:13px}
 .c .ck{position:absolute;top:6px;left:6px;width:20px;height:20px}
 .c .sc{position:absolute;top:6px;right:6px;background:#000a;color:#fff;font-size:11px;padding:1px 5px;border-radius:4px}
 table{width:100%;border-collapse:collapse;background:var(--card)}td,th{padding:6px 8px;border-bottom:1px solid var(--bd);text-align:left;word-break:break-all}
-.bar{height:8px;background:var(--bd);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ac)}
+.bar{height:8px;background:var(--bd);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ac);transition:width .5s}
+.bar.busy i{width:30%!important;animation:busy 1.2s infinite ease-in-out}@keyframes busy{0%{margin-left:-30%}100%{margin-left:100%}}
 dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx);width:min(560px,92vw)}
 #dl{max-height:300px;overflow:auto;border:1px solid var(--bd);border-radius:6px}#dl div{padding:6px 10px;cursor:pointer}#dl div:hover{background:var(--bg)}
 #big{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;z-index:20}#big img{max-width:95vw;max-height:95vh}
@@ -30,11 +31,12 @@ dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);colo
  <div id="pI"><div class="row"><input id="q" type="text" placeholder="z. B. rote Katze, Strand bei Sonnenuntergang, Auto …" onkeydown="if(event.key=='Enter')search()">
   <button class="p" onclick="search()">Suchen</button>
   <label class="mu">Genauigkeit <select id="ms"><option value="0">alle (sortiert)</option><option value="0.18" selected>locker</option><option value="0.21">normal</option><option value="0.24">streng</option></select></label></div>
-  <div id="ix" class="mu"></div><div class="bar" id="bar" style="display:none"><i id="bi" style="width:0"></i></div></div>
+  <div id="ix" class="mu"></div></div>
  <div id="pV" style="display:none"><div class="row"><input id="vf" type="text" placeholder="optional: Teil des Dateinamens/Pfads filtern" onkeydown="if(event.key=='Enter')vids()">
   <button class="p" onclick="vids()">Videos auflisten</button></div></div>
  <div class="row"><button onclick="selAll(true)">Alle markieren</button><button onclick="selAll(false)">Keine</button>
   <button class="p" id="cp" onclick="copy()" disabled>Markierte kopieren …</button><span id="cnt" class="mu"></span></div>
+ <div class="bar" id="bar" style="display:none"><i id="bi" style="width:0"></i></div>
 </header>
 <main><div id="msg" class="mu"></div><div id="grid"></div><table id="tb" style="display:none"></table></main>
 <dialog id="dlg"><h3 style="margin-top:0">Ordner wählen</h3><div class="mu" id="dp"></div><div id="dl"></div>
@@ -48,6 +50,7 @@ const get=(p,o={})=>fetch(p+'?t='+T+q(o)).then(r=>r.json());
 const post=(p,b)=>fetch(p+'?t='+T,{method:'POST',body:JSON.stringify(b)}).then(r=>r.json());
 const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const name=p=>p.split(/[\\/]/).pop();
+function fmt(x){x=x||0;const h=Math.floor(x/3600),m=Math.floor(x%3600/60);return h?h+' Std '+m+' Min':m+' Min'}
 function tab(m){mode=m;$('pI').style.display=m=='i'?'':'none';$('pV').style.display=m=='v'?'':'none';
  $('tI').className=m=='i'?'on':'';$('tV').className=m=='v'?'on':'';items=[];sel.clear();render();$('msg').textContent=''}
 async function pick(f){pickFor=f;await nav('');dlg.showModal()}
@@ -60,9 +63,9 @@ async function choose(){if(!cur)return;dlg.close();
  else doCopy(cur)}
 async function startIndex(){const r=await post('/api/index',{root});if(r.error){$('msg').textContent=r.error;return}poll('index')}
 function poll(job){$('bar').style.display='';clearInterval(timer);timer=setInterval(async()=>{
- const s=await get('/api/status',{job});const pct=s.total?100*s.done/s.total:0;$('bi').style.width=pct+'%';
- if(job=='index')$('ix').textContent=`${s.phase||''} ${s.total?s.done+' / '+s.total:''} ${s.found!=null?'(Bilder gefunden: '+s.found+')':''}`;
- if(job=='videos')$('msg').textContent='Suche Videos …';
+ const s=await get('/api/status',{job});const pct=s.total?100*s.done/s.total:0;$('bar').className=s.total?'bar':'bar busy';$('bi').style.width=pct+'%';
+ if(job=='index')$('ix').textContent=`${s.phase||''} ${s.total?s.done+' / '+s.total+(s.unit?' '+s.unit:''):''} ${s.found!=null?'(Bilder gefunden: '+s.found+')':''} ${s.rate&&!s.unit?'· '+s.rate+' Bilder/s · noch ca. '+fmt(s.eta):''}`;
+ if(job=='videos')$('msg').textContent='Suche Videos … bisher gefunden: '+(s.found||0);
  if(job=='copy')$('msg').textContent=`Kopiere … ${s.done||0} / ${s.total||0}`;
  if(!s.running){clearInterval(timer);$('bar').style.display='none';
   if(s.error){$('msg').textContent='Fehler: '+s.error;return}

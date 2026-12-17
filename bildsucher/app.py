@@ -148,7 +148,7 @@ class H(BaseHTTPRequestHandler):
                 if not os.path.isdir(root):
                     return self.send(400, {"error": "Ordner nicht gefunden"})
                 ROOTS.add(root)
-                ok = start_job("videos", lambda pr, stop: core.find_videos(root, data.get("filter", ""), stop))
+                ok = start_job("videos", lambda pr, stop: core.find_videos(root, data.get("filter", ""), stop, pr))
                 return self.send(200, {"started": ok})
             if u.path == "/api/copy":
                 paths = [p for p in data["paths"] if allowed(p) and os.path.isfile(p)]

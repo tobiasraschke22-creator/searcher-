@@ -5,6 +5,7 @@ from PIL import Image
 import core, app
 
 class Fake:  # "rot" -> Vektor 0, sonst Vektor 1
+    def _load(self): pass
     def images(self, ims): return np.array([[1,0] if im.getpixel((0,0))[0]>200 else [0,1] for im in ims], dtype="float32")
     def text(self, q): return np.array([1,0] if "rot" in q else [0,1], dtype="float32")
 

@@ -31,6 +31,10 @@ jobs:
           $r = Invoke-WebRequest http://127.0.0.1:8765/ -UseBasicParsing
           Stop-Process $p
           if ($r.Content -notmatch "Bildsucher") { exit 1 }
+      - name: KI-Modelle mitliefern (kein Download beim Nutzer nötig)
+        env:
+          HF_HOME: ${{ github.workspace }}\bildsucher\dist\Bildsucher\daten\modelle
+        run: python -c "from sentence_transformers import SentenceTransformer as S; S('clip-ViT-B-32'); S('clip-ViT-B-32-multilingual-v1')"
       - name: ZIP erstellen
         shell: pwsh
         run: |
@@ -46,4 +50,4 @@ jobs:
             Portable Version – keine Installation nötig.
             1. ZIP herunterladen und entpacken (z. B. auf den Desktop oder einen USB-Stick)
             2. Im Ordner "Bildsucher" Doppelklick auf Bildsucher.exe
-            Beim ersten Bild-Scan werden die KI-Modelle (~600 MB) einmalig in den Unterordner "daten" geladen.
+            Die KI-Modelle sind enthalten – kein Internet nötig, läuft auch hinter Firmen-Firewalls.
