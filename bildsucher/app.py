@@ -161,7 +161,7 @@ def ref_search(data):
     else:
         im = Image.open(io.BytesIO(base64.b64decode(data["image"].split(",", 1)[-1])))
     im = ImageOps.exif_transpose(im).convert("RGB")
-    rect, ms, limit = data.get("rect"), float(data.get("min_score", 0)), int(data.get("limit", 300))
+    rect, ms, limit = data.get("rect"), float(data.get("min_score", 0)), int(data.get("limit", 3000))
     if data.get("mode") == "gesicht":
         if not index().count_faces(root):
             return {"need": "faces"}
@@ -172,13 +172,13 @@ def ref_search(data):
             log.warning("Referenzbild: kein Gesicht im markierten Bereich %s gefunden (Bildgröße %dx%d)", rect, W, H)
             return {"error": "Im markierten Bereich wurde kein Gesicht erkannt – Rahmen etwas größer ziehen "
                              "oder ein Foto nehmen, auf dem das Gesicht gut von vorn zu sehen ist."}
-        return {"results": index().search_face(root, v, limit, ms)}
+        return {"results": index().with_meta(root, index().search_face(root, v, limit, ms))}
     if not index().count(root):
         return {"need": "index"}
     if rect:
         im = im.crop((rect[0] * im.width, rect[1] * im.height,
                       (rect[0] + rect[2]) * im.width, (rect[1] + rect[3]) * im.height))
-    return {"results": index().search_image(root, im, limit, ms)}
+    return {"results": index().with_meta(root, index().search_image(root, im, limit, ms))}
 
 
 class H(BaseHTTPRequestHandler):
@@ -255,14 +255,26 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {"started": ok})
             if u.path == "/api/search":
                 root = os.path.abspath(data["root"]); ROOTS.add(root)
-                res = index().search(root, data["query"], int(data.get("limit", 300)), float(data.get("min_score", 0.2)))
-                return self.send(200, {"results": res, "indexed": index().count(root)})
+                res = index().search(root, data["query"], int(data.get("limit", 3000)), float(data.get("min_score", 0.2)))
+                return self.send(200, {"results": index().with_meta(root, res), "indexed": index().count(root)})
             if u.path == "/api/index_faces":
                 root = os.path.abspath(data["root"])
                 if not os.path.isdir(root):
                     return self.send(400, {"error": "Ordner nicht gefunden"})
                 ROOTS.add(root)
                 ok = start_job("faces", lambda pr, stop: index().update_faces(root, pr, stop))
+                return self.send(200, {"started": ok})
+            if u.path == "/api/list_images":
+                root = os.path.abspath(data["root"]); ROOTS.add(root)
+                if not index().count_meta(root):
+                    return self.send(200, {"need": "meta"})
+                return self.send(200, {"results": index().list_images(root)})
+            if u.path == "/api/index_meta":
+                root = os.path.abspath(data["root"])
+                if not os.path.isdir(root):
+                    return self.send(400, {"error": "Ordner nicht gefunden"})
+                ROOTS.add(root)
+                ok = start_job("meta", lambda pr, stop: index().update_meta(root, pr, stop))
                 return self.send(200, {"started": ok})
             if u.path == "/api/ref_search":
                 return self.send(200, ref_search(data))

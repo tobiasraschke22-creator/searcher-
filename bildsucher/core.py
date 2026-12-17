@@ -1,5 +1,6 @@
 """Kernlogik: Dateisuche, Bild-Index (CLIP), Kopieren. Keine GUI-Abhängigkeiten."""
-import os, sqlite3, threading, shutil, time, logging
+import os, sqlite3, threading, shutil, time, logging, json
+import meta as metamod
 from concurrent.futures import ThreadPoolExecutor
 
 log = logging.getLogger("bildsucher")
@@ -198,6 +199,7 @@ class Index:
         with self.lock:
             self.db.execute("CREATE TABLE IF NOT EXISTS img(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
             self.db.execute("CREATE TABLE IF NOT EXISTS face(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS meta(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
             self.db.commit()
 
     def _load_with_progress(self, progress, found):
@@ -277,8 +279,42 @@ class Index:
                  table, done, bad_n, (time.time() - t0) / 60)
         progress(phase="Fertig", unit="", done=done, total=total, found=len(files))
 
+    def update_meta(self, root, progress, stop):
+        """Aufnahmedatum, Kamera, Titel aller Bilder (schnell, nur Dateikopf wird gelesen)."""
+        self._sync(root, "meta", progress, stop, "Lese Aufnahmedaten (EXIF) …", metamod.read_image_meta,
+                   lambda ms: [json.dumps(m, ensure_ascii=False).encode() for m in ms], B=64)
+
+    def meta_map(self, root):
+        with self.lock:
+            rows = self.db.execute("SELECT path,size,v FROM meta WHERE path LIKE ? ESCAPE '\\' AND length(v)>0",
+                                   (_like(root) + "%",)).fetchall()
+        out = {}
+        for p, size, v in rows:
+            try:
+                m = json.loads(v); m["size"] = size; out[p] = m
+            except ValueError:
+                pass
+        return out
+
+    def with_meta(self, root, results):
+        mm = self.meta_map(root)
+        for r in results:
+            r.update(mm.get(r["path"]) or metamod.read_image_meta(r["path"]))
+        return results
+
+    def list_images(self, root):
+        return [dict(path=p, **m) for p, m in self.meta_map(root).items()]
+
+    def count_meta(self, root):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM meta WHERE path LIKE ? ESCAPE '\\'",
+                                   (_like(root) + "%",)).fetchone()[0]
+
     def update(self, root, progress, stop):
-        """Bild-Index (CLIP) für alle Bilder unterhalb von root."""
+        """Erst Metadaten (schnell), dann Bild-Index (CLIP) für alle Bilder unterhalb von root."""
+        self.update_meta(root, progress, stop)
+        if stop.is_set():
+            return
         self._sync(root, "img", progress, stop, "Analysiere Bilder (erster Lauf kann dauern)",
                    load_for_embedding,
                    lambda ims: [v.tobytes() for v in self.emb.images(ims).astype("float32")],
@@ -342,10 +378,10 @@ def find_videos(root, name_filter, stop, progress=lambda **k: None):
     for p, size, mt in walk_files(root, VIDEO_EXT, stop):
         if q and q not in p.lower():
             continue
-        out.append({"path": p, "size": size, "mtime": mt})
+        out.append(dict({"path": p, "size": size, "mtime": mt}, **metamod.read_video_meta(p)))
         if len(out) % 50 == 0:
             progress(found=len(out))
-    out.sort(key=lambda x: x["path"].lower())
+    out.sort(key=lambda x: x["date"], reverse=True)
     log.info("%d Videos gefunden (%.1f GB) in %.1f s", len(out), sum(x["size"] for x in out) / 1e9, time.time() - t)
     return out
 

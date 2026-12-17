@@ -53,3 +53,32 @@ app.ROOTS.clear()
 try: call("/thumb"); assert 0
 except urllib.error.HTTPError as e: assert e.code == 403   # außerhalb gewählter Ordner
 print("ALLE TESTS OK"); srv.shutdown(); idx.db.close(); shutil.rmtree(tmp, ignore_errors=True)
+
+# ---------- Metadaten ----------
+import meta, struct, datetime
+tmp2 = tempfile.mkdtemp()
+im = Image.new("RGB", (30, 20), (1, 2, 3)); ex = im.getexif()
+ex[271] = "Canon"; ex[272] = "Canon EOS 80D"; ex[0x9C9B] = "Urlaub Ostsee".encode("utf-16-le") + b"\0\0"
+ex.get_ifd(0x8769)[36867] = "2019:06:12 14:30:05"
+im.save(tmp2 + "/a.jpg", exif=ex)
+m = meta.read_image_meta(tmp2 + "/a.jpg")
+assert m["date"] == "2019-06-12 14:30:05" and m["src"] == "EXIF" and m["cam"] == "Canon EOS 80D" and m["title"] == "Urlaub Ostsee", m
+Image.new("RGB", (5, 5)).save(tmp2 + "/IMG_20180101_080910.png")
+m = meta.read_image_meta(tmp2 + "/IMG_20180101_080910.png"); assert (m["date"], m["src"]) == ("2018-01-01 08:09:10", "Dateiname"), m
+assert meta.date_from_name("VID-20200315-WA0001.mp4") == "2020-03-15 00:00:00"
+assert meta.date_from_name("12345678.jpg") is None and meta.date_from_name("DSC_0042.JPG") is None
+m = meta.read_image_meta(tmp2 + "/a.jpg".replace("a.jpg", "fehlt.jpg")); assert m["src"] == "Änderungsdatum"
+# minimales MP4: ftyp + moov/mvhd (Erstellt 2021-07-04 10:00:00 UTC, 90 s)
+ct = int((datetime.datetime(2021, 7, 4, 10, 0, tzinfo=datetime.timezone.utc) - datetime.datetime(1904, 1, 1, tzinfo=datetime.timezone.utc)).total_seconds())
+mvhd = struct.pack(">I4sB3sIIII", 8 + 4 + 16 + 80, b"mvhd", 0, b"\0\0\0", ct, ct, 1000, 90000) + b"\0" * 80
+moov = struct.pack(">I4s", 8 + len(mvhd), b"moov") + mvhd
+open(tmp2 + "/v.mp4", "wb").write(struct.pack(">I4s", 16, b"ftyp") + b"isom\0\0\0\0" + struct.pack(">I4s", 12, b"mdat") + b"xxxx" + moov)
+m = meta.read_video_meta(tmp2 + "/v.mp4")
+exp = datetime.datetime(2021, 7, 4, 10, 0, tzinfo=datetime.timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+assert (m["date"], m["src"], m["dur"]) == (exp, "Video", 90.0), m
+idx2 = core.Index(Fake(), os.path.join(tmp2, "i.db")); idx2.update_meta(tmp2, lambda **k: None, threading.Event())
+L = {os.path.basename(x["path"]): x for x in idx2.list_images(tmp2)}
+assert L["a.jpg"]["cam"] == "Canon EOS 80D" and L["a.jpg"]["size"] > 0, L
+v = core.find_videos(tmp2, "", threading.Event()); assert v[0]["dur"] == 90.0
+idx2.db.close(); shutil.rmtree(tmp2, ignore_errors=True)
+print("METADATEN-TESTS OK")
