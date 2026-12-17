@@ -5,6 +5,28 @@ from concurrent.futures import ThreadPoolExecutor
 
 log = logging.getLogger("bildsucher")
 
+# HEIC/HEIF (iPhone) und AVIF für Pillow freischalten
+try:
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    if hasattr(pillow_heif, "register_avif_opener"):
+        pillow_heif.register_avif_opener()
+except Exception as _e:  # ohne pillow-heif werden HEIC-Fotos übersprungen
+    log.warning("HEIC-Unterstützung nicht verfügbar: %s", _e)
+
+HEIC_EXT = {".heic", ".heif", ".avif"}
+
+
+def convert_to_jpg(src, target):
+    """HEIC/AVIF -> JPEG (Qualität 92), EXIF bleibt erhalten, Ausrichtung wird übernommen."""
+    from PIL import Image, ImageOps
+    with Image.open(src) as im:
+        exif = im.getexif()
+        out = ImageOps.exif_transpose(im).convert("RGB")
+        if exif:
+            exif[0x0112] = 1  # Ausrichtung ist jetzt in den Pixeln
+        out.save(target, "JPEG", quality=92, exif=exif.tobytes() if exif else b"")
+
 IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp",
              ".heic", ".heif", ".avif", ".ico", ".jfif", ".ppm", ".pgm", ".tga", ".dib"}
 VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".mpg", ".mpeg",
@@ -79,6 +101,10 @@ class Embedder:
         self._load()
         return self._txt.encode([q], convert_to_numpy=True, normalize_embeddings=True)[0]
 
+    def texts(self, qs):
+        self._load()
+        return self._txt.encode(list(qs), convert_to_numpy=True, normalize_embeddings=True)
+
 
 def load_for_embedding(path):
     from PIL import Image
@@ -115,6 +141,50 @@ def _face_model_dir():
         urllib.request.urlretrieve("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" + u,
                                    os.path.join(d, f))
     return d
+
+
+# Automatische Schlagwörter: (Schlüssel, Anzeige, Symbol, Beschreibung für die KI)
+CATEGORIES = [
+    ("strand", "Strand & Meer", "🏖", "ein Urlaubsfoto vom Strand und Meer"),
+    ("berge", "Berge", "⛰", "ein Foto von Bergen und Gebirge"),
+    ("schnee", "Schnee & Winter", "❄", "ein Foto mit Schnee im Winter"),
+    ("wald", "Wald & Natur", "🌲", "ein Foto von einem Wald und Natur"),
+    ("sonnenuntergang", "Sonnenuntergang", "🌅", "ein Foto von einem Sonnenuntergang"),
+    ("stadt", "Stadt", "🏙", "ein Foto von einer Stadt mit Straßen und Häusern"),
+    ("gebaeude", "Gebäude & Sehenswürdigkeiten", "🏛", "ein Foto von einem berühmten Gebäude oder einer Kirche"),
+    ("essen", "Essen", "🍽", "ein Foto von Essen auf einem Teller"),
+    ("geburtstag", "Geburtstag & Torte", "🎂", "ein Foto von einer Geburtstagstorte mit Kerzen"),
+    ("hochzeit", "Hochzeit", "💍", "ein Hochzeitsfoto mit Braut im weißen Kleid"),
+    ("feier", "Party & Feier", "🎉", "ein Foto von einer Party mit feiernden Menschen"),
+    ("weihnachten", "Weihnachten", "🎄", "ein Foto von Weihnachten mit Weihnachtsbaum"),
+    ("hund", "Hunde", "🐕", "ein Foto von einem Hund"),
+    ("katze", "Katzen", "🐈", "ein Foto von einer Katze"),
+    ("pferd", "Pferde", "🐎", "ein Foto von einem Pferd"),
+    ("voegel", "Vögel", "🐦", "ein Foto von einem Vogel"),
+    ("tiere", "Andere Tiere", "🦁", "ein Foto von wilden Tieren im Zoo"),
+    ("blumen", "Blumen & Garten", "🌷", "ein Foto von Blumen im Garten"),
+    ("baby", "Babys", "👶", "ein Foto von einem Baby"),
+    ("kinder", "Kinder", "🧒", "ein Foto von spielenden Kindern"),
+    ("gruppe", "Gruppenfotos", "👨‍👩‍👧", "ein Gruppenfoto von vielen Menschen"),
+    ("portraet", "Porträts & Selfies", "🤳", "ein Porträtfoto oder Selfie von einer Person"),
+    ("auto", "Autos", "🚗", "ein Foto von einem Auto"),
+    ("motorrad", "Motorräder", "🏍", "ein Foto von einem Motorrad"),
+    ("flugzeug", "Flugzeuge & Flughafen", "✈", "ein Foto von einem Flugzeug"),
+    ("schiff", "Boote & Schiffe", "⛵", "ein Foto von einem Boot oder Schiff auf dem Wasser"),
+    ("zug", "Züge", "🚆", "ein Foto von einem Zug"),
+    ("fahrrad", "Fahrrad", "🚲", "ein Foto von einem Fahrrad"),
+    ("sport", "Sport", "⚽", "ein Foto von Sport und Fußball"),
+    ("schwimmen", "Pool & Schwimmen", "🏊", "ein Foto von einem Schwimmbad"),
+    ("konzert", "Konzerte", "🎸", "ein Foto von einem Konzert auf einer Bühne"),
+    ("nacht", "Nacht & Lichter", "🌃", "ein Foto bei Nacht mit Lichtern"),
+    ("feuerwerk", "Feuerwerk", "🎆", "ein Foto von einem Feuerwerk"),
+    ("innen", "Wohnung & Innenräume", "🛋", "ein Foto von einem Wohnzimmer oder einer Küche"),
+    ("dokument", "Dokumente & Text", "📄", "ein Foto von einem Dokument oder Papier mit Text"),
+    ("screenshot", "Screenshots", "📱", "ein Screenshot von einem Handy oder Computer"),
+    ("kunst", "Kunst & Grafiken", "🎨", "ein Gemälde oder eine Zeichnung"),
+    ("camping", "Camping", "⛺", "ein Foto von einem Zelt beim Camping"),
+]
+NULL_PROMPTS = ["ein Foto", "ein Bild", "ein unscharfes Foto"]  # fangen Bilder ohne klare Kategorie ab
 
 
 class FaceModel:
@@ -537,6 +607,37 @@ class Index:
                 self.db.execute("INSERT INTO person_names VALUES(?,?,?)", (name, path, idx))
             self.db.commit()
 
+    def tags(self, root, min_prob=0.30):
+        """Automatische Kategorien: jedes Bild wird gegen CATEGORIES verglichen (CLIP, Softmax mit Leerklasse)."""
+        np = self.np
+        with self.lock:
+            rows = self.db.execute("SELECT path,v FROM img WHERE inroots(path, ?) AND length(v)>0",
+                                   (_roots_json(root),)).fetchall()
+        if not rows:
+            return []
+        if getattr(self, "_cat_vecs", None) is None:
+            self._cat_vecs = self.emb.texts([c[3] for c in CATEGORIES] + NULL_PROMPTS).astype("float32")
+        C = self._cat_vecs
+        out = {c[0]: [] for c in CATEGORIES}
+        for i in range(0, len(rows), 4096):
+            part = rows[i:i + 4096]
+            M = np.vstack([np.frombuffer(v, dtype="float32") for _, v in part])
+            lg = 100.0 * (M @ C.T)
+            lg -= lg.max(axis=1, keepdims=True)
+            P = np.exp(lg); P /= P.sum(axis=1, keepdims=True)
+            P = P[:, :len(CATEGORIES)]
+            for r, c in zip(*np.nonzero(P >= min_prob)):
+                out[CATEGORIES[c][0]].append((float(P[r, c]), part[r][0]))
+        res = []
+        for key, label, icon, _ in CATEGORIES:
+            lst = sorted(out[key], reverse=True)
+            if lst:
+                res.append({"key": key, "label": label, "icon": icon, "count": len(lst), "cover": lst[0][1],
+                            "paths": [p for _, p in lst], "scores": [round(s, 3) for s, _ in lst]})
+        res.sort(key=lambda x: -x["count"])
+        log.info("Kategorien: %d Bilder geprüft, %d Kategorien belegt", len(rows), len(res))
+        return res
+
     def search(self, root, query, limit=200, min_score=0.20):
         return self._search_vec(root, "img", self.emb.text(query), limit, min_score)
 
@@ -758,7 +859,8 @@ def target_folder(dest, layout, date):
     return os.path.join(dest, *parts)
 
 
-def copy_files(paths, dest, progress, stop, layout="flat", rename=False, move=False, date_of=None, moved=None):
+def copy_files(paths, dest, progress, stop, layout="flat", rename=False, move=False, date_of=None, moved=None,
+               heic_to_jpg=False):
     """Kopiert (oder verschiebt) Dateien nach dest, optional in Datums-Unterordner und mit Datum als Dateiname.
     Namenskonflikte: " (2)" bzw. bei rename "_2". Verschobene Originalpfade werden an moved (Liste) angehängt."""
     if layout not in LAYOUTS:
@@ -780,11 +882,21 @@ def copy_files(paths, dest, progress, stop, layout="flat", rename=False, move=Fa
             sep = " (%d)"
             if rename and date:
                 base, ext, sep = date[:10] + "_" + date[11:].replace(":", ""), ext.lower(), "_%d"
+            convert = heic_to_jpg and ext.lower() in HEIC_EXT
+            if convert:
+                ext = ".jpg"
             target, n = os.path.join(folder, base + ext), 2
             while os.path.exists(target):
                 target = os.path.join(folder, base + (sep % n) + ext)
                 n += 1
-            if move:
+            if convert:
+                convert_to_jpg(src, target)
+                shutil.copystat(src, target)
+                if move:
+                    os.remove(src)
+                    if moved is not None:
+                        moved.append(src)
+            elif move:
                 shutil.move(src, target)
                 if moved is not None:
                     moved.append(src)

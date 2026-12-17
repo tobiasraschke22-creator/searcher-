@@ -405,6 +405,11 @@ class H(BaseHTTPRequestHandler):
                 root = take_roots(data)
                 ok = start_job("meta", lambda pr, stop: index().update_meta(root, pr, stop))
                 return self.send(200, {"started": ok})
+            if u.path == "/api/tags":
+                root = take_roots(data)
+                if not index().count(root):
+                    return self.send(200, {"need": "index"})
+                return self.send(200, {"tags": index().tags(root, float(data.get("min_prob", 0.30)))})
             if u.path == "/api/ref_search":
                 return self.send(200, ref_search(data))
             if u.path == "/api/videos":
@@ -415,6 +420,7 @@ class H(BaseHTTPRequestHandler):
                 paths = [p for p in data["paths"] if allowed(p) and os.path.isfile(p)]
                 dest = os.path.abspath(data["dest"])
                 layout, rename, move = data.get("layout", "flat"), bool(data.get("rename")), bool(data.get("move"))
+                heic = bool(data.get("heic_to_jpg"))
                 if layout not in core.LAYOUTS:
                     raise UserError("Unbekannte Ordnerstruktur: " + str(layout))
                 if dest in ROOTS:
@@ -423,7 +429,7 @@ class H(BaseHTTPRequestHandler):
                 def job(pr, stop):
                     moved = []
                     try:
-                        n, errs = core.copy_files(paths, dest, pr, stop, layout, rename, move, index().date_of, moved)
+                        n, errs = core.copy_files(paths, dest, pr, stop, layout, rename, move, index().date_of, moved, heic)
                         return {"copied": n, "errors": errs}
                     finally:
                         if moved:

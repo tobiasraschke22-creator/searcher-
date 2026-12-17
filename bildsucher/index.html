@@ -70,6 +70,18 @@ select.sel{height:28px;border-radius:7px;border:1px solid var(--line);background
 .badge.dur{top:auto;bottom:52px;right:8px}.badge.keep{background:var(--green)}.badge.del{background:var(--red)}
 .vplay{position:absolute;top:calc(50% - 40px);left:50%;transform:translate(-50%,-50%);width:38px;height:38px;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;display:grid;place-items:center;font-size:15px;backdrop-filter:blur(4px);pointer-events:none}
 .group{margin:0 0 22px}.group h3{font-size:13px;margin:0 0 8px;display:flex;gap:10px;align-items:baseline}.group h3 span{color:var(--mu);font-weight:400;font-size:12px}
+.month{position:sticky;top:-16px;z-index:3;margin:6px -16px 10px;padding:10px 16px 8px;font-size:17px;font-weight:700;letter-spacing:-.01em;background:color-mix(in srgb,var(--panel) 86%,transparent);backdrop-filter:blur(14px)}
+.month span{font-size:12px;color:var(--mu);font-weight:400;margin-left:8px}
+.cats{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
+.cat{position:relative;border-radius:14px;overflow:hidden;aspect-ratio:4/3;cursor:pointer;box-shadow:var(--shadow);background:var(--field)}
+.cat img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .3s}.cat:hover img{transform:scale(1.04)}
+.cat .ov{position:absolute;inset:auto 0 0 0;padding:28px 12px 10px;background:linear-gradient(transparent,rgba(0,0,0,.72));color:#fff}
+.cat .ov b{font-size:15px;display:block}.cat .ov span{font-size:12px;opacity:.85}.cat .em{position:absolute;top:10px;left:10px;font-size:22px;filter:drop-shadow(0 1px 3px rgba(0,0,0,.5))}
+#show{position:fixed;inset:0;z-index:45;background:#000;display:none;cursor:none}
+#show img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity 1s ease}#show img.on{opacity:1}
+#show .ctl{position:absolute;left:50%;bottom:28px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;padding:8px 12px;border-radius:14px;background:rgba(40,40,44,.7);backdrop-filter:blur(20px);color:#fff;opacity:0;transition:opacity .3s;cursor:default}
+#show.ui{cursor:default}#show.ui .ctl{opacity:1}#show .ctl button{border:0;background:rgba(255,255,255,.14);color:#fff;border-radius:8px;height:30px;min-width:34px;cursor:pointer;font-size:14px}
+#show .cap{position:absolute;left:24px;bottom:24px;color:rgba(255,255,255,.85);font-size:13px;text-shadow:0 1px 4px #000;opacity:0;transition:opacity .3s}#show.ui .cap{opacity:1}
 .people{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
 .person{text-align:center;cursor:pointer;padding:10px;border-radius:12px}.person:hover{background:var(--hover)}
 .person img{width:110px;height:110px;border-radius:50%;object-fit:cover;box-shadow:var(--shadow);background:var(--field)}
@@ -133,6 +145,7 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
   <div class="sec">Bibliothek</div>
   <div class="nav" data-v="search"><span class="ic">✦</span><span class="lbl">KI-Suche</span></div>
   <div class="nav" data-v="all"><span class="ic">▦</span><span class="lbl">Alle Bilder</span></div>
+  <div class="nav" data-v="cats"><span class="ic">◈</span><span class="lbl">Kategorien</span></div>
   <div class="nav" data-v="videos"><span class="ic">▶︎</span><span class="lbl">Videos</span></div>
   <div class="nav" data-v="people"><span class="ic">☺︎</span><span class="lbl">Personen</span></div>
   <div class="nav" data-v="map"><span class="ic">⌖</span><span class="lbl">Karte</span></div>
@@ -156,7 +169,7 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
  <div id="content"></div>
  <div id="selbar"><b id="selcount"></b>
   <button class="btn" onclick="openCopy(false)">Kopieren …</button><button class="btn" onclick="openCopy(true)">Verschieben …</button>
-  <button class="btn" onclick="exportCSV(true)">CSV</button><button class="btn danger" onclick="trashSel()">Papierkorb</button>
+  <button class="btn" onclick="exportCSV(true)">CSV</button><button class="btn" onclick="slideshow(true)">▶ Diashow</button><button class="btn danger" onclick="trashSel()">Papierkorb</button>
   <button class="btn ghost" onclick="selAll(false)">✕</button></div>
  <div class="status"><span id="stxt">Bereit</span><div class="bar" id="bar"><i id="bi"></i></div><button class="stop" id="stopb" onclick="stopJob()">Abbrechen</button>
   <button class="logbtn" onclick="toggleLog()">Protokoll <span class="dot" id="lerr"></span></button></div>
@@ -174,6 +187,7 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
  <div class="opt"><span>Ziel</span><button class="btn" onclick="pickDest()">Ordner wählen …</button><span id="cdest" class="hint" style="margin:0;word-break:break-all"></span></div>
  <div class="opt"><span>Ordnerstruktur</span><div class="seg" id="clay"><button data-l="flat" class="on">Alles in einen</button><button data-l="year">Jahr</button><button data-l="year_month">Jahr / Monat</button><button data-l="year_month_day">… / Tag</button></div></div>
  <div class="opt"><span>Dateinamen</span><label class="chk"><input type="checkbox" id="cren" onchange="copyPreview()"> nach Aufnahmedatum umbenennen</label></div>
+ <div class="opt"><span>iPhone-Fotos</span><label class="chk"><input type="checkbox" id="cheic" onchange="copyPreview()"> HEIC/AVIF in JPG umwandeln (für Windows, Fernseher, Fotodienste)</label></div>
  <div class="preview-path" id="cprev"></div>
  <div class="hint" style="margin-top:10px" id="cnote"></div></div>
  <div class="dlg-f"><button class="btn" onclick="cdlg.close()">Abbrechen</button><button class="btn p" id="cgo" onclick="doCopy()">Kopieren</button></div></dialog>
@@ -186,6 +200,9 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
  <div class="dlg-f"><button class="btn" onclick="rdlg.close()">Abbrechen</button><button class="btn p" onclick="refSearch()">Ähnliche suchen</button></div></dialog>
 
 <div id="ctx"></div>
+<div id="show"><img id="s0"><img id="s1"><div class="cap" id="scap"></div><div class="ctl"><button onclick="showStep(-1)">‹</button><button id="splay" onclick="showToggle()">❚❚</button><button onclick="showStep(1)">›</button>
+ <select id="sspd" onchange="showTimer()" style="height:30px;border-radius:8px;border:0;background:rgba(255,255,255,.14);color:#fff"><option value="3">3 s</option><option value="5" selected>5 s</option><option value="8">8 s</option></select>
+ <label style="display:flex;gap:5px;align-items:center;font-size:12px"><input type="checkbox" id="sshuf"> Zufall</label><button onclick="showEnd()">✕</button></div></div>
 <div id="lb"><div class="stage"><button class="close" onclick="closeLB()">✕</button><button class="nav-b prev" onclick="lbStep(-1)">‹</button><div id="lbm"></div><button class="nav-b next" onclick="lbStep(1)">›</button></div><div class="info" id="lbi"></div></div>
 <div id="logp"><div class="hd"><b>Protokoll</b><span style="color:#888">Bei Problemen „Alles kopieren“ und in den Chat einfügen.</span>
  <label class="chk" style="margin-left:auto"><input type="checkbox" id="lonly"> nur Warnungen/Fehler</label>
@@ -197,7 +214,7 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
 const T="__TOKEN__",$=id=>document.getElementById(id),dlg=$('dlg'),cdlg=$('cdlg'),rdlg=$('rdlg');
 const LS=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},SS=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
 let view='search',root=LS('bs_roots',[]),raw=[],items=[],sel=new Set(),shown=300,cur='',pickFor='',timer=null,curJob=null,lastQuery='',
- ref={},rect=null,drag=null,lastRef=null,refMode='objekt',map=null,mapLayer=null,persons=[],personSel=null,dupMode='exact',copyMove=false,copyDest='',lbIdx=-1,sizeT=+LS('bs_zoom',180);
+ ref={},rect=null,drag=null,lastRef=null,refMode='objekt',map=null,mapLayer=null,persons=[],personSel=null,cats=[],catSel=null,showList=[],showI=0,showT=null,showPlay=true,showFront=0,dupMode='exact',copyMove=false,copyDest='',lbIdx=-1,sizeT=+LS('bs_zoom',180);
 const qs=o=>Object.entries(o).map(([k,v])=>'&'+k+'='+encodeURIComponent(v)).join('');
 const get=(p,o={})=>fetch(p+'?t='+T+qs(o)).then(r=>r.json());
 const post=(p,b)=>fetch(p+'?t='+T,{method:'POST',body:JSON.stringify(b)}).then(r=>r.json());
@@ -231,20 +248,22 @@ async function loadSaved(x){root=x.root||root;SS('bs_roots',root);drawRoots();go
 
 /* ---------- Ansichten ---------- */
 const TB={
+ cats:()=>`<h1>${catSel?'<a href="#" onclick="catSel=null;go(\'cats\');return false" style="color:var(--ac);text-decoration:none">Kategorien</a> › '+catSel.icon+' '+esc(catSel.label):'Kategorien'}</h1><span class="sub" id="sub"></span><span class="spacer"></span>${catSel?'<button class="btn" onclick="slideshow()">▶ Diashow</button>':'<button class="btn p" onclick="loadCats()">↻ Aktualisieren</button>'}`,
  search:()=>`<h1>KI-Suche</h1><div class="search"><span class="si">⌕</span><input id="q" placeholder="Was suchst du? z. B. rote Katze, Strand, Geburtstagstorte …" onkeydown="if(event.key=='Enter')search()"></div>
   <button class="btn p" onclick="search()">Suchen</button><button class="btn" onclick="openRef()">◎ Referenzbild</button><span class="spacer"></span>
   <select class="sel" id="ms" title="Wie streng die Treffer gefiltert werden"><option value="0">Alle, sortiert</option><option value="0.18" selected>Locker</option><option value="0.21">Normal</option><option value="0.24">Streng</option></select>`,
- all:()=>`<h1>Alle Bilder</h1><span class="sub" id="sub"></span><span class="spacer"></span><button class="btn" onclick="listAll()">↻ Aktualisieren</button><button class="btn" onclick="startIndex()">KI-Analyse starten</button>`,
+ all:()=>`<h1>Alle Bilder</h1><span class="sub" id="sub"></span><span class="spacer"></span><button class="btn" onclick="slideshow()">▶ Diashow</button><button class="btn" onclick="listAll()">↻ Aktualisieren</button><button class="btn" onclick="startIndex()">KI-Analyse starten</button>`,
  videos:()=>`<h1>Videos</h1><span class="sub" id="sub"></span><span class="spacer"></span><div class="seg" id="vmode"><button data-m="grid" class="${LS('bs_vmode','grid')=='grid'?'on':''}">▦ Raster</button><button data-m="list" class="${LS('bs_vmode','grid')=='list'?'on':''}">☰ Liste</button></div><button class="btn p" onclick="vids()">Videos suchen</button>`,
  people:()=>`<h1>${personSel?'<a href="#" onclick="personSel=null;go(\'people\');return false" style="color:var(--ac);text-decoration:none">Personen</a> › '+esc(personSel.name||'Unbenannt'):'Personen'}</h1><span class="spacer"></span>${personSel?'<button class="btn" onclick="renamePerson(personSel)">Namen geben …</button>':'<button class="btn p" onclick="loadPeople()">Personen erkennen</button>'}`,
  map:()=>`<h1>Karte</h1><span class="sub" id="sub"></span><span class="spacer"></span><button class="btn" onclick="mapBounds()">Fotos im Ausschnitt zeigen</button><button class="btn p" onclick="loadMap()">Laden</button>`,
  dupes:()=>`<h1>Duplikate</h1><div class="seg" id="dmode"><button data-m="exact" class="${dupMode=='exact'?'on':''}">Exakt gleich</button><button data-m="similar" class="${dupMode=='similar'?'on':''}">Sehr ähnlich</button></div><span class="spacer"></span><button class="btn" onclick="markDupes()">Alle außer Original markieren</button><button class="btn p" onclick="findDupes()">Suchen</button>`};
 function go(v,keep){view=v;document.querySelectorAll('.nav[data-v]').forEach(n=>n.classList.toggle('on',n.dataset.v==v));
- $('tb').innerHTML=TB[v]();$('flt').style.display=['people','dupes'].includes(v)&&!personSel?'none':'flex';
+ $('tb').innerHTML=TB[v]();$('flt').style.display=(v=='dupes'||(v=='people'&&!personSel)||(v=='cats'&&!catSel))?'none':'flex';
  const seg=(id,fn)=>{const s=$(id);if(s)s.onclick=e=>{const b=e.target.closest('button');if(!b)return;s.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x==b));fn(b.dataset.m)}};
  seg('vmode',m=>{SS('bs_vmode',m);render()});seg('dmode',m=>{dupMode=m});
  if(!keep){raw=[];items=[];sel.clear();shown=300;lastQuery=''}
  if(v=='people'&&!keep){personSel=null;persons.length?drawPeople():loadPeople(true)}
+ else if(v=='cats'&&!keep){catSel=null;cats.length?drawCats():loadCats()}
  else if(v=='map'){render();setTimeout(loadMap,30)}
  else if(!keep&&v=='all'&&root.length)listAll();
  else render()}
@@ -312,6 +331,7 @@ function render(){const c=$('content');
  if(view=='map'){if(!$('map')){c.innerHTML='<div id="map"></div><div class="hint" id="mhint"></div><div class="grid" id="grid"></div><div class="more" id="more"></div>';map=null}
   drawGrid();updSel();return}
  if(view=='people'&&!personSel){drawPeople();return}
+ if(view=='cats'&&!catSel){drawCats();return}
  if(!root.length){c.innerHTML=emptyState('▰','Noch kein Ordner gewählt','<div>Links unter „Ordner“ auf ＋ klicken und einen oder mehrere Ordner anhaken.</div><br><button class="btn p" onclick="pickRoots()">Ordner wählen</button>');updSel();return}
  if(!raw.length){c.innerHTML=emptyState(...{search:['✦','Beschreibe, was auf dem Bild sein soll','<div>z. B. „rote Katze“, „Sonnenuntergang am Meer“ – oder per Referenzbild suchen.</div>'],
   all:['▦','Alle Bilder','<div>Lädt automatisch – oder oben auf „Aktualisieren“.</div>'],videos:['▶︎','Videos','<div>Oben auf „Videos suchen“ klicken.</div>'],
@@ -322,7 +342,14 @@ function render(){const c=$('content');
  c.innerHTML=(items.length<raw.length?`<div class="hint">${items.length} von ${raw.length} (Filter aktiv) · * = Datum aus Dateiname/Änderungsdatum</div>`:'')+
   (list?'<table class="list" id="tbl"></table>':'<div class="grid" id="grid"></div>')+'<div class="more" id="more"></div>';
  list?drawTable():drawGrid();updSel()}
-function drawGrid(){const g=$('grid');if(!g)return;g.innerHTML=items.slice(0,shown).map(cardHTML).join('');moreBtn()}
+const MONL=['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
+function drawGrid(){const g=$('grid');if(!g)return;const so=$('so').value,part=items.slice(0,shown);
+ if(!(so=='dd'||so=='da')||view=='map'||view=='dupes'){g.className='grid';g.innerHTML=part.map(cardHTML).join('');moreBtn();return}
+ const cnt={};items.forEach(x=>{const k=(x.date||'').slice(0,7);cnt[k]=(cnt[k]||0)+1});
+ let html='',curK=null;for(const x of part){const k=(x.date||'').slice(0,7);
+  if(k!==curK){if(curK!==null)html+='</div>';curK=k;html+=`<div class="month">${k?MONL[+k.slice(5,7)-1]+' '+k.slice(0,4):'Ohne Datum'}<span>${cnt[k]} ${view=='videos'?'Videos':'Fotos'}</span></div><div class="grid">`}
+  html+=cardHTML(x)}
+ g.className='';g.innerHTML=html+(curK!==null?'</div>':'');moreBtn()}
 function drawTable(){const t=$('tbl');t.innerHTML='<tr><th style="width:30px"></th><th>Datum</th><th>Dauer</th><th>Auflösung</th><th>Größe</th><th>Datei</th></tr>'+
  items.slice(0,shown).map(x=>`<tr data-p="${esc(x.path)}" class="${sel.has(x.path)?'sel':''}" title="${esc(tip(x))}"><td>${sel.has(x.path)?'●':'○'}</td><td>${fd(x.date)}${x.src&&x.src!='Video'?' *':''}</td><td>${fdur(x.dur)}</td><td>${x.w?x.w+'×'+x.h:''}</td><td>${fsz(x.size||0)}</td><td class="p">${esc(x.path)}</td></tr>`).join('');moreBtn()}
 function moreBtn(){const m=$('more');if(m)m.innerHTML=items.length>shown?`<button class="btn" onclick="shown+=300;render()">Weitere ${Math.min(300,items.length-shown)} anzeigen (${items.length-shown} übrig)</button>`:''}
@@ -342,14 +369,15 @@ function tog(p,el){sel.has(p)?sel.delete(p):sel.add(p);lastClick=p;if(el){el.cla
 function rangeSel(a,b){const i=items.findIndex(x=>x.path==a),j=items.findIndex(x=>x.path==b);if(i<0||j<0)return;for(let k=Math.min(i,j);k<=Math.max(i,j);k++)sel.add(items[k].path);render()}
 function selAll(on){sel=on?new Set(items.map(x=>x.path)):new Set();render()}
 function updSel(){const n=sel.size;$('selbar').classList.toggle('show',n>0);$('selcount').textContent=n+' ausgewählt'}
-document.addEventListener('keydown',e=>{if(e.target.tagName=='INPUT'||document.querySelector('dialog[open]'))return;
+document.addEventListener('keydown',e=>{if($('show').style.display=='block'){if(e.key=='ArrowRight')showStep(1);if(e.key=='ArrowLeft')showStep(-1);if(e.key==' '){e.preventDefault();showToggle()}if(e.key=='Escape')showEnd();showUI();return}
+ if(e.target.tagName=='INPUT'||document.querySelector('dialog[open]'))return;
  if($('lb').style.display=='grid'){if(e.key=='ArrowRight')lbStep(1);if(e.key=='ArrowLeft')lbStep(-1);if(e.key=='Escape')closeLB();if(e.key==' '){e.preventDefault();tog(items[lbIdx].path);drawLBInfo()}return}
  if((e.metaKey||e.ctrlKey)&&e.key=='a'){e.preventDefault();selAll(true)}if(e.key=='Escape'){selAll(false);hideCtx()}});
 
 /* ---------- Kontextmenü ---------- */
 function ctxMenu(x,y,p){const it=items.find(i=>i.path==p)||{path:p},m=$('ctx'),img=!isVid(it);
  const opts=[['Öffnen',()=>post('/api/open',{path:p})],['Im Explorer zeigen',()=>post('/api/reveal',{path:p})],null,
-  img&&['Ähnliche Bilder suchen',()=>similar(p)],img&&['Als Referenzbild …',()=>openRef(p)],img&&null,
+  img&&['Ähnliche Bilder suchen',()=>similar(p)],img&&['Als Referenzbild …',()=>openRef(p)],img&&['Diashow ab hier',()=>{slideshow();showI=Math.max(0,showList.findIndex(i=>i.path==p));showDraw()}],img&&null,
   [sel.has(p)?'Markierung aufheben':'Markieren',()=>{tog(p,document.querySelector(`[data-p="${CSS.escape(p)}"]`))}],['Pfad kopieren',()=>{navigator.clipboard.writeText(p);toast('Pfad kopiert')}]].filter(o=>o!==false);
  m.innerHTML='';opts.forEach(o=>{if(!o){m.appendChild(document.createElement('hr'));return}const d=document.createElement('div');d.textContent=o[0];d.onclick=()=>{hideCtx();o[1]()};m.appendChild(d)});
  m.style.display='block';m.style.left=Math.min(x,innerWidth-240)+'px';m.style.top=Math.min(y,innerHeight-m.offsetHeight-10)+'px'}
@@ -376,10 +404,10 @@ const MON=['Januar','Februar','März','April','Mai','Juni','Juli','August','Sept
 function copyPreview(){const l=$('clay').querySelector('.on').dataset.l,x=items.find(i=>sel.has(i.path))||raw.find(i=>sel.has(i.path));if(!x){$('cprev').textContent='';return}
  const d=x.date||'',y=d.slice(0,4),m=d.slice(5,7),sep='\\';let dir='';
  if(d&&l!='flat'){dir=y+sep;if(l!='year')dir+=`${y}-${m} ${MON[+m-1]}`+sep;if(l=='year_month_day')dir+=d.slice(0,10)+sep}else if(l!='flat')dir='Ohne Datum'+sep;
- const ext=(name(x.path).match(/\.[^.]+$/)||[''])[0].toLowerCase(),fn=$('cren').checked&&d?d.slice(0,10)+'_'+d.slice(11,19).replace(/:/g,'')+ext:name(x.path);
+ let ext=(name(x.path).match(/\.[^.]+$/)||[''])[0].toLowerCase();if($('cheic').checked&&/^\.(heic|heif|avif)$/.test(ext))ext='.jpg';const fn=$('cren').checked&&d?d.slice(0,10)+'_'+d.slice(11,19).replace(/:/g,'')+ext:name(x.path);
  $('cprev').textContent='Beispiel: '+(copyDest?norm(copyDest)+sep:'…'+sep)+dir+fn}
 async function doCopy(){if(!copyDest){pickDest();return}const l=$('clay').querySelector('.on').dataset.l;cdlg.close();
- const r=await post('/api/copy',{paths:[...sel],dest:copyDest,layout:l,rename:$('cren').checked,move:copyMove});if(r.error){toast(r.error);return}
+ const r=await post('/api/copy',{paths:[...sel],dest:copyDest,layout:l,rename:$('cren').checked,move:copyMove,heic_to_jpg:$('cheic').checked});if(r.error){toast(r.error);return}
  poll('copy',()=>{if(copyMove){const gone=new Set(sel);raw=raw.filter(x=>!gone.has(x.path));sel.clear();applyView()}})}
 async function trashSel(){const n=sel.size;if(!n||!confirm(`${n} Datei(en) in den Papierkorb verschieben?\n\nDu kannst sie dort wiederherstellen.`))return;
  const r=await post('/api/trash',{paths:[...sel]});if(r.error){toast(r.error);return}
@@ -410,6 +438,37 @@ async function openPerson(p){personSel=p;const r=await post('/api/list_images',{
  go('people',true);setRaw(p.paths.map(x=>mm[x]||{path:x}),'dd');setStatus(p.count+' Fotos von '+(p.name||'Unbenannt'))}
 async function renamePerson(p){const n=prompt('Name für diese Person (leer = Name entfernen):',p.name||'');if(n===null)return;
  await post('/api/person_name',{path:p.cover.path,idx:p.cover.idx,name:n.trim()});p.name=n.trim()||null;personSel&&personSel==p?go('people',true):drawPeople()}
+
+/* ---------- Kategorien ---------- */
+async function loadCats(){if(needRoot())return;setStatus('Ordne Bilder Kategorien zu …');const r=await post('/api/tags',{root});if(r.error){toast(r.error);return}
+ if(r.need){if(!confirm('Für Kategorien müssen die Bilder zuerst von der KI analysiert werden. Jetzt starten?'))return;await post('/api/index',{root});poll('index',loadCats);return}
+ cats=r.tags||[];setStatus(cats.length+' Kategorien');drawCats()}
+function drawCats(){if(view!='cats'||catSel)return;const c=$('content');
+ if(!cats.length){c.innerHTML=emptyState('◈','Automatische Kategorien','<div>Strand, Berge, Essen, Hochzeit, Haustiere … – die KI sortiert deine analysierten Fotos selbst ein.</div><br><button class="btn p" onclick="loadCats()">Kategorien erstellen</button>');return}
+ const s=$('sub');if(s)s.textContent=cats.length+' Kategorien';
+ c.innerHTML='<div class="cats">'+cats.map((k,i)=>`<div class="cat" data-i="${i}"><img loading="lazy" src="/thumb?t=${T}&size=480&path=${encodeURIComponent(k.cover)}"><span class="em">${k.icon}</span><div class="ov"><b>${esc(k.label)}</b><span>${k.count} Fotos</span></div></div>`).join('')+'</div>';
+ c.querySelectorAll('.cat').forEach(e=>e.onclick=()=>openCat(cats[+e.dataset.i]))}
+async function openCat(k){catSel=k;const r=await post('/api/list_images',{root});const mm={};(r.results||[]).forEach(x=>mm[x.path]=x);
+ go('cats',true);setRaw(k.paths.map((p,i)=>({...(mm[p]||{path:p}),score:k.scores[i]})),'rel');const s=$('sub');if(s)s.textContent=k.count+' Fotos'}
+
+/* ---------- Diashow ---------- */
+function slideshow(onlySel){const src=(onlySel&&sel.size?items.filter(x=>sel.has(x.path)):items).filter(x=>!isVid(x));
+ if(!src.length){toast('Keine Bilder für die Diashow');return}showList=src;showI=0;showPlay=true;
+ if($('sshuf').checked)showList=[...src].sort(()=>Math.random()-.5);
+ const s=$('show');s.style.display='block';s.requestFullscreen&&s.requestFullscreen().catch(()=>{});$('splay').textContent='❚❚';showDraw();showTimer();showUI()}
+function showDraw(){const x=showList[showI],imgs=[$('s0'),$('s1')],nxt=imgs[1-showFront];
+ nxt.onload=()=>{imgs[showFront].classList.remove('on');nxt.classList.add('on');showFront=1-showFront};
+ nxt.src='/thumb?t='+T+'&size=1920&path='+encodeURIComponent(x.path);
+ $('scap').textContent=`${fd(x.date)} · ${name(x.path)} · ${showI+1}/${showList.length}`;
+ const n=showList[(showI+1)%showList.length];if(n)(new Image).src='/thumb?t='+T+'&size=1920&path='+encodeURIComponent(n.path)}
+function showStep(d){showI=(showI+d+showList.length)%showList.length;showDraw();showTimer()}
+function showTimer(){clearInterval(showT);if(showPlay)showT=setInterval(()=>showStep(1),+$('sspd').value*1000)}
+function showToggle(){showPlay=!showPlay;$('splay').textContent=showPlay?'❚❚':'▶';showTimer()}
+function showEnd(){clearInterval(showT);$('show').style.display='none';$('s0').className=$('s1').className='';document.fullscreenElement&&document.exitFullscreen().catch(()=>{})}
+let showUIt=null;function showUI(){const s=$('show');s.classList.add('ui');clearTimeout(showUIt);showUIt=setTimeout(()=>s.classList.remove('ui'),2500)}
+$('show').addEventListener('mousemove',showUI);
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&$('show').style.display=='block')showEnd()});
+$('sshuf').onchange=()=>{if($('sshuf').checked)showList.sort(()=>Math.random()-.5)};
 
 /* ---------- Karte ---------- */
 async function loadMap(){if(needRoot())return;if(!window.L){$('content').innerHTML=emptyState('⌖','Karte nicht verfügbar','');return}

@@ -382,3 +382,27 @@ srv.shutdown()
 for i_ in (idx4, idx5, idx6): i_.db.close()
 shutil.rmtree(tmp4, ignore_errors=True)
 print("ERWEITERUNGS-TESTS OK")
+
+# ---------- HEIC -> JPG & Kategorien ----------
+tmp5 = tempfile.mkdtemp()
+im = Image.new("RGB", (40, 30), (200, 10, 10)); ex = im.getexif(); ex.get_ifd(0x8769)[36867] = "2020:01:02 03:04:05"
+im.save(os.path.join(tmp5, "a.heic"), exif=ex.tobytes())
+n, e = core.copy_files([os.path.join(tmp5, "a.heic")], os.path.join(tmp5, "out"), lambda **k: None, threading.Event(),
+                       "year", True, False, None, None, True)
+outf = os.path.join(tmp5, "out", "2020", "2020-01-02_030405.jpg")
+assert n == 1 and not e and os.path.isfile(outf), (n, e, os.listdir(os.path.join(tmp5, "out")))
+assert Image.open(outf).format == "JPEG" and meta.read_image_meta(outf)["date"] == "2020-01-02 03:04:05"
+
+
+class FakeCat(Fake):
+    def texts(self, qs):  # Kategorie "katze" passt zu roten Bildern, alles andere orthogonal
+        return np.array([[1, 0] if "Katze" in q else [0, 0.01] for q in qs], dtype="float32")
+
+
+for c in ("rot", "blau"):
+    Image.new("RGB", (20, 20), (255, 0, 0) if c == "rot" else (0, 0, 255)).save(os.path.join(tmp5, c + ".jpg"))
+idx5 = core.Index(FakeCat(), os.path.join(tmp5, "i.db")); idx5.update(tmp5, lambda **k: None, threading.Event())
+tg = {t["key"]: [os.path.basename(p) for p in t["paths"]] for t in idx5.tags(tmp5)}
+assert tg.get("katze") == ["rot.jpg"] or sorted(tg.get("katze", [])) == ["a.heic", "rot.jpg"], tg
+idx5.db.close(); shutil.rmtree(tmp5, ignore_errors=True)
+print("HEIC- UND KATEGORIE-TESTS OK")
