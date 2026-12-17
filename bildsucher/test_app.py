@@ -3,6 +3,7 @@ import os, sys, json, tempfile, threading, urllib.request, shutil
 import numpy as np
 from PIL import Image
 import core, app
+core.JUNK_FILTER = False   # Testbilder sind einfarbige Flächen
 
 class Fake:  # "rot" -> Vektor 0, sonst Vektor 1
     def _load(self): pass
@@ -469,3 +470,32 @@ assert inf["img"] == 3 and inf["meta"] == 3 and inf["faces"] == 0 and inf["size"
 assert [(r["img"], r["meta"]) for r in inf["roots"]] == [(3, 3), (1, 1)], inf
 i6.db.close(); shutil.rmtree(tmp6, ignore_errors=True)
 print("INDEX-INFO-TESTS OK")
+
+# ---------- Leere Grafiken / Programmordner ----------
+core.JUNK_FILTER = True
+tmp7 = tempfile.mkdtemp(); d7 = os.path.join(tmp7, "p")
+os.makedirs(os.path.join(d7, "Luminar.app", "Contents", "Resources")); os.makedirs(os.path.join(d7, "Fotos"))
+noise = lambda c: Image.fromarray((np.random.default_rng(1).integers(0, 25, (60, 60, 3)) + np.array(c)).clip(0, 255).astype("uint8"))
+noise((225, 0, 0)).save(os.path.join(d7, "Fotos", "foto.jpg"))
+noise((225, 0, 0)).save(os.path.join(d7, "Luminar.app", "Contents", "Resources", "button.png"))
+Image.new("RGB", (2, 50), (40, 40, 45)).save(os.path.join(d7, "Fotos", "linie.png"))
+Image.new("RGB", (300, 300), (40, 40, 45)).save(os.path.join(d7, "Fotos", "leer.png"))
+assert core.is_junk_path("E:\\x\\Luminar.app\\Contents\\a.png") and not core.is_junk_path("E:\\Fotos\\Apple\\a.png")
+assert [os.path.basename(f[0]) for f in core.walk_files(d7, core.IMAGE_EXT)] != [] and \
+    all("Luminar.app" not in f[0] for f in core.walk_files(d7, core.IMAGE_EXT))
+assert core.load_for_embedding(os.path.join(d7, "Fotos", "linie.png")) is None
+assert core.load_for_embedding(os.path.join(d7, "Fotos", "leer.png")) is None
+assert core.load_for_embedding(os.path.join(d7, "Fotos", "foto.jpg")) is not None
+class FakeQ(Fake):
+    def query(self, q): return np.array([1, 0], dtype="float32")
+    def images(self, ims): return np.array([[1, 0] if im.getpixel((0, 0))[0] > 200 and im.getpixel((0, 0))[1] < 100 else [0, 1]
+                                            for im in ims], dtype="float32")
+i7 = core.Index(FakeQ(), os.path.join(tmp7, "i.db"))
+i7.update(d7, lambda **k: None, threading.Event())
+with i7.lock:   # alter Index: Programm-Bild schon drin
+    i7.db.execute("INSERT INTO img VALUES(?,?,?,?)", (os.path.join(d7, "Luminar.app", "Contents", "Resources", "button.png"), 1, 1.0,
+                                                     np.array([1, 0], dtype="float32").tobytes())); i7.db.commit()
+r = i7.search(d7, "katze", min_score=0.5)
+assert [os.path.basename(x["path"]) for x in r] == ["foto.jpg"], r
+i7.db.close(); shutil.rmtree(tmp7, ignore_errors=True); core.JUNK_FILTER = False
+print("JUNK-FILTER-TESTS OK")

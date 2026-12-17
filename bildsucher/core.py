@@ -34,6 +34,25 @@ VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".
              ".rmvb", ".f4v", ".mxf", ".qt"}
 SKIP_DIRS = {"$recycle.bin", "system volume information", ".trashes", ".spotlight-v100",
              ".fseventsd", ".trash", "lost+found", "__macosx"}
+# Ordner mit Programm-Grafiken (Icons, Buttons) statt Fotos: werden nicht durchsucht
+JUNK_DIR_SUFFIX = (".app", ".framework", ".bundle", ".xcassets", ".lproj", ".plugin", ".appex", ".kext", ".imageset")
+JUNK_DIRS = {"node_modules", "site-packages", ".git", "__pycache__", ".cache", "program files", "program files (x86)",
+             "programdata", "$windows.~bt", "$windows.~ws", "windows.old"}
+
+
+JUNK_FILTER = True   # leere/einfarbige Grafiken überspringen bzw. aus Treffern nehmen (Tests schalten es ab)
+
+
+def is_junk_dir(name):
+    n = name.lower()
+    return n in JUNK_DIRS or n in SKIP_DIRS or n.endswith(JUNK_DIR_SUFFIX)
+
+
+def is_junk_path(path):
+    parts = path.replace("\\", "/").split("/")[:-1]
+    return any(is_junk_dir(p) for p in parts if p)
+
+
 import sys
 if getattr(sys, "frozen", False):
     # Portable .exe: alles (Index, Vorschaubilder, KI-Modelle) im Ordner "daten" neben der exe
@@ -57,7 +76,7 @@ def _walk_one(root, exts, stop):
     for dp, dns, fns in os.walk(root, onerror=lambda e: log.warning("Ordner nicht lesbar: %s", e)):
         if stop and stop.is_set():
             return
-        dns[:] = [d for d in dns if d.lower() not in SKIP_DIRS]
+        dns[:] = [d for d in dns if not is_junk_dir(d)]
         for fn in fns:
             if fn.startswith("._"):
                 continue
@@ -105,14 +124,29 @@ class Embedder:
         self._load()
         return self._txt.encode(list(qs), convert_to_numpy=True, normalize_embeddings=True)
 
+    def query(self, q):
+        """Suchtext -> Vektor. Das Sprachmodell unterscheidet Groß/Klein ("katze" trifft deutlich schlechter als
+        "Katze"); deshalb Wortanfänge groß und Mittel mit "ein Foto von …" (gemessen: klarere Trennung)."""
+        import numpy as np
+        c = " ".join(w[:1].upper() + w[1:] for w in q.split())
+        v = self.texts([c, "ein Foto von " + c]).astype("float32").mean(0)
+        return v / (np.linalg.norm(v) or 1)
+
 
 def load_for_embedding(path):
     from PIL import Image
     try:
         im = Image.open(path)
+        if JUNK_FILTER and min(im.size) < 32:      # Icons, Linien, Buttons: kein Foto
+            log.debug("Zu klein, übersprungen: %s %s", path, im.size)
+            return None
         im.draft("RGB", (448, 448))  # JPEG: schnelles Teil-Dekodieren
         im = im.convert("RGB")
         im.thumbnail((448, 448))
+        from PIL import ImageStat
+        if JUNK_FILTER and max(ImageStat.Stat(im).stddev) < 3:   # einfarbige Fläche
+            log.debug("Einfarbig, übersprungen: %s", path)
+            return None
         return im
     except Exception as e:
         log.warning("Bild nicht lesbar, übersprungen: %s (%s: %s)", path, type(e).__name__, e)
@@ -506,13 +540,33 @@ class Index:
                 sc = np.frombuffer(v, dtype="float32").reshape(-1, FACE_W)[:, 4:] @ q
                 idx[n] = int(sc.argmax()); s[n] = sc[idx[n]]
         else:
-            s = np.vstack([np.frombuffer(v, dtype="float32") for _, v in rows]) @ q
+            M = np.vstack([np.frombuffer(v, dtype="float32") for _, v in rows])
+            s = M @ q
+            if table == "img":
+                bad = self._junk_mask(M, [p for p, _ in rows])
+                if bad.any():
+                    s[bad] = -1.0
+                    log.info("Suche: %d leere/einfarbige Grafiken oder Programm-Bilder ausgeblendet", int(bad.sum()))
         order = np.argsort(-s)[:limit]
         res = [{"path": rows[i][0], "score": float(s[i]), **({"face_idx": int(idx[i])} if per_face else {})}
                for i in order if s[i] >= min_score]
         log.info("Suche (%s): %d Bilder verglichen, bester Wert %.3f, %d Treffer ab Schwelle %.2f",
                  table, len(rows), float(s.max()), len(res), min_score)
         return res
+
+    def _junk_mask(self, M, paths):
+        """Bilder, die fast wie eine einfarbige Fläche aussehen (leere Grafiken, Buttons), und Bilder aus
+        Programmordnern. Solche Bilder landen sonst bei fast jeder Textsuche weit oben."""
+        np = self.np
+        if not JUNK_FILTER:
+            return np.array([is_junk_path(p) for p in paths], dtype=bool)
+        if getattr(self, "_blank_vecs", None) is None:
+            from PIL import Image
+            cols = [(0, 0, 0), (40, 40, 45), (128, 128, 128), (200, 200, 200), (255, 255, 255)]
+            self._blank_vecs = self.emb.images([Image.new("RGB", (224, 224), c) for c in cols]).astype("float32")
+        bad = (M @ self._blank_vecs.T).max(axis=1) > 0.88   # gemessen: Fotos <= 0.75, leere Grafiken >= 0.93
+        bad |= np.array([is_junk_path(p) for p in paths], dtype=bool)
+        return bad
 
     def search_image(self, root, pil_crop, limit=300, min_score=0.6):
         return self._search_vec(root, "img", self.emb.images([pil_crop])[0], limit, min_score)
@@ -694,6 +748,7 @@ class Index:
             part = rows[i:i + 4096]
             M = np.vstack([np.frombuffer(v, dtype="float32") for _, v in part])
             lg = 100.0 * (M @ C.T)
+            lg[self._junk_mask(M, [p for p, _ in part])] = -1e9   # -> keine Kategorie
             lg -= lg.max(axis=1, keepdims=True)
             P = np.exp(lg); P /= P.sum(axis=1, keepdims=True)
             P = P[:, :len(CATEGORIES)]
@@ -710,7 +765,7 @@ class Index:
         return res
 
     def search(self, root, query, limit=200, min_score=0.20):
-        return self._search_vec(root, "img", self.emb.text(query), limit, min_score)
+        return self._search_vec(root, "img", (self.emb.query(query) if hasattr(self.emb, "query") else self.emb.text(query)), limit, min_score)
 
     def count(self, root):
         with self.lock:
