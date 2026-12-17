@@ -25,7 +25,9 @@ table{width:100%;border-collapse:collapse;background:var(--card)}td,th{padding:6
 .bar{height:8px;background:var(--bd);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ac);transition:width .5s}
 .bar.busy i{width:30%!important;animation:busy 1.2s infinite ease-in-out}@keyframes busy{0%{margin-left:-30%}100%{margin-left:100%}}
 dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx);width:min(560px,92vw)}
-#dl{max-height:300px;overflow:auto;border:1px solid var(--bd);border-radius:6px}#dl div{padding:6px 10px;cursor:pointer}#dl div:hover{background:var(--bg)}
+#dl{max-height:300px;overflow:auto;border:1px solid var(--bd);border-radius:6px}#dl div{padding:6px 10px;cursor:pointer;display:flex;gap:8px;align-items:center}#dl input{width:17px;height:17px;flex:none}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--bd);border-radius:14px;padding:3px 6px 3px 10px;margin:2px;font-size:13px}
+.chip b{cursor:pointer;color:var(--mu);font-weight:400;padding:0 4px}.chip b:hover{color:#ef4444}#dl div:hover{background:var(--bg)}
 #big{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;z-index:20}#big img{max-width:95vw;max-height:95vh}
 #logp{position:fixed;left:0;right:0;bottom:0;height:38vh;background:#0f1115;color:#d1d5db;z-index:15;display:none;flex-direction:column;border-top:2px solid var(--ac)}
 #logp .row{padding:6px 12px;margin:0;background:#1a1d24}#logt{flex:1;overflow:auto;margin:0;padding:8px 12px;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
@@ -35,7 +37,7 @@ dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);colo
  <div class="row tabs"><b style="font-size:18px">🔎 Bildsucher</b>
   <button id="tI" class="on" onclick="tab('i')">Bilder</button><button id="tV" onclick="tab('v')">Videos</button>
   <button id="lb" style="margin-left:auto" onclick="toggleLog()">🧾 Protokoll <span id="lerr" style="display:none;background:#ef4444;color:#fff;border-radius:9px;padding:0 6px;font-size:12px"></span></button></div>
- <div class="row"><button onclick="pick('root')">📁 Ordner/Festplatte wählen</button><span id="root" class="mu">– noch keiner gewählt –</span></div>
+ <div class="row"><button onclick="pick('root')">📁 Ordner/Festplatte wählen</button><span id="root" class="mu"></span></div>
  <div id="pI"><div class="row"><input id="q" type="text" placeholder="z. B. rote Katze, Strand bei Sonnenuntergang, Auto …" onkeydown="if(event.key=='Enter')search()">
   <button class="p" onclick="search()">Suchen</button>
   <button onclick="openRef()" title="Foto hochladen, Objekt oder Gesicht markieren, ähnliche Bilder finden">📷 Mit Referenzbild suchen</button>
@@ -54,8 +56,13 @@ dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);colo
 </header>
 <main><div id="msg" class="mu"></div><div id="grid"></div><table id="tb" style="display:none"></table>
  <div style="text-align:center;margin:14px"><button id="more" style="display:none" onclick="shown+=300;render()">Weitere anzeigen</button></div></main>
-<dialog id="dlg"><h3 style="margin-top:0">Ordner wählen</h3><div class="mu" id="dp"></div><div id="dl"></div>
- <div class="row" style="justify-content:flex-end"><button onclick="dlg.close()">Abbrechen</button><button class="p" onclick="choose()">Diesen Ordner nehmen</button></div></dialog>
+<dialog id="dlg"><h3 style="margin-top:0" id="dh">Ordner wählen</h3>
+ <div class="mu" id="dhint" style="margin-bottom:6px">Häkchen setzen = Ordner wird durchsucht (mit allen Unterordnern). Auf den Namen klicken = hineinwechseln.</div>
+ <div class="mu" id="dp"></div><div id="dl"></div>
+ <div id="chips" style="margin-top:8px"></div>
+ <div class="row" style="justify-content:flex-end" id="dbr"><button onclick="dlg.close()">Abbrechen</button>
+  <button id="dadd" onclick="toggleRoot(cur,true)">＋ Aktuellen Ordner hinzufügen</button>
+  <button class="p" onclick="choose()" id="dok">Fertig</button></div></dialog>
 <div id="logp"><div class="row"><b>Protokoll</b><span class="mu" style="color:#9ca3af">– zeigt genau, was das Programm tut. Bei Problemen: „Alles kopieren“ und in den Chat einfügen.</span>
  <label style="margin-left:auto;font-size:13px"><input type="checkbox" id="lonly"> nur Warnungen/Fehler</label>
  <button class="p" onclick="copyLog()">📋 Alles kopieren</button><button onclick="toggleLog()">Schließen</button></div><pre id="logt"></pre></div>
@@ -70,7 +77,7 @@ dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);colo
  <div class="row" style="justify-content:flex-end"><button onclick="rdlg.close()">Abbrechen</button><button class="p" onclick="refSearch()">Ähnliche suchen</button></div></dialog>
 <script>
 const T="__TOKEN__",$=id=>document.getElementById(id),dlg=$('dlg');
-let raw=[],shown=300,bigPath=null,ref={},rect=null,drag=null,lastRef=null,mode='i',root='',items=[],sel=new Set(),cur='',pickFor='',timer=null;
+let raw=[],shown=300,bigPath=null,ref={},rect=null,drag=null,lastRef=null,mode='i',root=JSON.parse(localStorage.getItem('bs_roots')||'[]'),rootsBefore='',items=[],sel=new Set(),cur='',pickFor='',timer=null;
 const q=o=>Object.entries(o).map(([k,v])=>'&'+k+'='+encodeURIComponent(v)).join('');
 const get=(p,o={})=>fetch(p+'?t='+T+q(o)).then(r=>r.json());
 const post=(p,b)=>fetch(p+'?t='+T,{method:'POST',body:JSON.stringify(b)}).then(r=>r.json());
@@ -79,14 +86,28 @@ const name=p=>p.split(/[\\/]/).pop();
 function fmt(x){x=x||0;const h=Math.floor(x/3600),m=Math.floor(x%3600/60);return h?h+' Std '+m+' Min':m+' Min'}
 function tab(m){mode=m;$('pI').style.display=m=='i'?'':'none';$('pV').style.display=m=='v'?'':'none';
  $('tI').className=m=='i'?'on':'';$('tV').className=m=='v'?'on':'';setRaw([],'dd');$('msg').textContent=''}
-async function pick(f){pickFor=f;await nav('');dlg.showModal()}
+async function pick(f){pickFor=f;rootsBefore=JSON.stringify(root);const R=f=='root';
+ $('dh').textContent=R?'Ordner zum Durchsuchen wählen':'Zielordner zum Kopieren wählen';$('dhint').style.display=$('dadd').style.display=$('chips').style.display=R?'':'none';
+ $('dok').textContent=R?'Fertig':'Diesen Ordner nehmen';drawChips();await nav(R&&root.length?parentOf(root[0]):'');dlg.showModal()}
+const parentOf=p=>{const s=p.replace(/[\\/]+$/,'');const i=Math.max(s.lastIndexOf('/'),s.lastIndexOf('\\'));return i>0?s.slice(0,i+1):''};
+const norm=p=>p.replace(/[\\/]+$/,'')||p;
+function toggleRoot(p,add){if(!p)return;const n=norm(p),i=root.findIndex(r=>norm(r)==n);
+ if(i>=0&&add!==true)root.splice(i,1);else if(i<0)root.push(p);saveRoots();drawChips();nav(cur)}
+function saveRoots(){localStorage.setItem('bs_roots',JSON.stringify(root));showRoots()}
+function showRoots(){const e=$('root');if(!root.length){e.innerHTML='– noch keiner gewählt –';return}
+ e.innerHTML=root.map(r=>`<span class="chip" title="${esc(r)}">📁 ${esc(name(norm(r))||r)}<b data-r="${esc(r)}" title="entfernen">×</b></span>`).join('');
+ e.onclick=ev=>{if(ev.target.dataset.r){root=root.filter(x=>x!=ev.target.dataset.r);saveRoots()}}}
+function drawChips(){$('chips').innerHTML=root.length?'<span class="mu">Gewählt: </span>'+root.map(r=>`<span class="chip" title="${esc(r)}">📁 ${esc(r)}<b data-r="${esc(r)}">×</b></span>`).join(''):'<span class="mu">Noch kein Ordner gewählt.</span>';
+ $('chips').onclick=ev=>{if(ev.target.dataset.r)toggleRoot(ev.target.dataset.r)}}
 async function nav(p){const d=await get('/api/browse',{path:p});cur=d.path;$('dp').textContent=cur||'Laufwerke';
+ const R=pickFor=='root',isSel=x=>root.some(r=>norm(r)==norm(x));
  let h='';if(d.parent!==null)h+=`<div data-p="${esc(d.parent)}">⬆ ..</div>`;
- for(const x of d.dirs)h+=`<div data-p="${esc(x.path)}">📁 ${esc(x.name)}</div>`;
- $('dl').innerHTML=h;$('dl').onclick=e=>{if(e.target.dataset.p!==undefined)nav(e.target.dataset.p)}}
-async function choose(){if(!cur)return;dlg.close();
- if(pickFor=='root'){root=cur;$('root').textContent=root;if(mode=='i')startIndex()}
- else doCopy(cur)}
+ for(const x of d.dirs)h+=`<div data-p="${esc(x.path)}">${R?`<input type="checkbox" data-c="${esc(x.path)}" ${isSel(x.path)?'checked':''}>`:''}<span data-p="${esc(x.path)}">📁 ${esc(x.name)}</span></div>`;
+ $('dl').innerHTML=h;$('dl').onclick=e=>{const t=e.target;if(t.dataset.c!==undefined){toggleRoot(t.dataset.c);return}
+  const p=t.dataset.p!==undefined?t.dataset.p:t.closest('[data-p]')?.dataset.p;if(p!==undefined)nav(p)}}
+async function choose(){
+ if(pickFor=='root'){dlg.close();showRoots();if(root.length&&JSON.stringify(root)!=rootsBefore&&mode=='i')startIndex();return}
+ if(!cur)return;dlg.close();doCopy(cur)}
 async function startIndex(){const r=await post('/api/index',{root});if(r.error){$('msg').textContent=r.error;return}poll('index')}
 function poll(job,then){$('bar').style.display='';clearInterval(timer);timer=setInterval(async()=>{
  const s=await get('/api/status',{job});const pct=s.total?100*s.done/s.total:0;$('bar').className=s.total?'bar':'bar busy';$('bi').style.width=pct+'%';
@@ -102,12 +123,12 @@ function poll(job,then){$('bar').style.display='';clearInterval(timer);timer=set
   if(job=='videos'){setRaw(await get('/api/result',{job}),'dd');$('msg').textContent=raw.length+' Videos gefunden'}
 
   if(job=='copy'){const e=s.errors||[];$('msg').textContent=`Fertig: ${s.copied||0} Dateien kopiert`+(e.length?`, ${e.length} Fehler: `+e[0]:'')}}},700)}
-async function search(){if(!root)return pick('root');const t=$('q').value.trim();if(!t)return;
+async function search(){if(!root.length)return pick('root');const t=$('q').value.trim();if(!t)return;
  $('msg').textContent='Suche …';const r=await post('/api/search',{root,query:t,min_score:+$('ms').value});
  if(r.error){$('msg').textContent=r.error;return}
  if(!r.indexed){$('msg').textContent='Noch kein Index – starte Analyse …';startIndex();return}
  setRaw(r.results,'rel');$('msg').textContent=raw.length+' Treffer (von '+r.indexed+' analysierten Bildern)'}
-async function vids(){if(!root)return pick('root');const r=await post('/api/videos',{root,filter:''});
+async function vids(){if(!root.length)return pick('root');const r=await post('/api/videos',{root,filter:''});
  if(r.error){$('msg').textContent=r.error;return}poll('videos')}
 function setRaw(list,sort){raw=list;sel.clear();shown=300;
  $('so').value=sort=='rel'&&!list.some(x=>x.score!=null)?'dd':sort;applyView()}
@@ -141,16 +162,16 @@ function tog(p,el){sel.has(p)?sel.delete(p):sel.add(p);const on=sel.has(p);
  if(el){el.classList&&el.classList.toggle('sel',on);const c=el.querySelector('input');if(c)c.checked=on}upd()}
 function selAll(on){sel=on?new Set(items.map(x=>x.path)):new Set();render()}
 function upd(){$('cnt').textContent=sel.size+' markiert · '+items.length+' angezeigt'+(raw.length!=items.length?' (von '+raw.length+')':'')+' · * = Datum aus Dateiname/Änderungsdatum';$('cp').disabled=!sel.size}
-async function listAll(){if(!root)return pick('root');$('msg').textContent='Lade Bilderliste …';
+async function listAll(){if(!root.length)return pick('root');$('msg').textContent='Lade Bilderliste …';
  const r=await post('/api/list_images',{root});if(r.error){$('msg').textContent=r.error;return}
  if(r.need){$('msg').textContent='Aufnahmedaten werden einmalig gelesen (geht schnell) …';await post('/api/index_meta',{root});poll('meta',listAll);return}
  setRaw(r.results,'dd');$('msg').textContent=raw.length+' Bilder'}
-function copy(){pickFor='dest';nav('').then(()=>dlg.showModal())}
+function copy(){pick('dest')}
 async function doCopy(dest){const paths=[...sel];
  const r=await post('/api/copy',{paths,dest});if(r.error){$('msg').textContent=r.error;return}poll('copy')}
 const TH={objekt:{'0':0,'0.18':0.55,'0.21':0.65,'0.24':0.75},gesicht:{'0':-1,'0.18':0.30,'0.21':0.36,'0.24':0.45}};
 const rdlg=$('rdlg'),ri=$('rimg');
-function openRef(path){if(!root)return pick('root');ref={path:path||null,data:null};rect=null;$('rbox').style.display='none';$('rf').value='';
+function openRef(path){if(!root.length)return pick('root');ref={path:path||null,data:null};rect=null;$('rbox').style.display='none';$('rf').value='';
  ri.src=path?'/thumb?t='+T+'&size=1200&path='+encodeURIComponent(path):'';rdlg.showModal()}
 $('rf').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();
  r.onload=()=>{ref={path:null,data:r.result};ri.src=r.result;rect=null;$('rbox').style.display='none'};r.readAsDataURL(f)};
@@ -189,5 +210,5 @@ async function copyLog(){let info=[];try{info=(await get('/api/sysinfo')).lines}
  alert('Protokoll kopiert ('+logLines.length+' Zeilen). Jetzt einfach im Chat einfügen (Strg+V).')}
 window.addEventListener('error',e=>post('/api/log_client',{msg:e.message+' @ '+e.filename+':'+e.lineno}).catch(()=>{}));
 window.addEventListener('unhandledrejection',e=>post('/api/log_client',{msg:'Promise: '+(e.reason&&e.reason.stack||e.reason)}).catch(()=>{}));
-pullLog();setInterval(pullLog,1500);
+pullLog();setInterval(pullLog,1500);showRoots();
 </script></body></html>

@@ -26,7 +26,12 @@ DB_PATH = os.path.join(DATA_DIR, "index.db")
 
 
 def walk_files(root, exts, stop=None):
-    """Liefert (pfad, größe, mtime) aller Dateien mit passender Endung. Fehler werden übersprungen."""
+    """Liefert (pfad, größe, mtime) aller Dateien mit passender Endung (ein oder mehrere Ordner)."""
+    for r in _roots(root):
+        yield from _walk_one(r, exts, stop)  # mit Endtrenner: "E:\\" bleibt Laufwerkswurzel
+
+
+def _walk_one(root, exts, stop):
     for dp, dns, fns in os.walk(root, onerror=lambda e: log.warning("Ordner nicht lesbar: %s", e)):
         if stop and stop.is_set():
             return
@@ -195,6 +200,7 @@ class Index:
         self.emb = embedder
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self.db = sqlite3.connect(db_path, check_same_thread=False)
+        self.db.create_function("inroots", 2, _inroots, deterministic=True)
         self.lock = threading.Lock()
         with self.lock:
             self.db.execute("CREATE TABLE IF NOT EXISTS img(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
@@ -235,8 +241,8 @@ class Index:
         log.info("[%s] %d Bilddateien gefunden in %.1f s", table, len(files), time.time() - t_scan)
         with self.lock:
             known = {r[0]: (r[1], r[2]) for r in
-                     self.db.execute(f"SELECT path,size,mtime FROM {table} WHERE path LIKE ? ESCAPE '\\'",
-                                     (_like(root) + "%",))}
+                     self.db.execute(f"SELECT path,size,mtime FROM {table} WHERE inroots(path, ?)",
+                                     (_roots_json(root),))}
         todo = [f for f in files if known.get(f[0]) != (f[1], f[2])]
         present = {f[0] for f in files}
         gone = [p for p in known if p not in present]
@@ -286,8 +292,8 @@ class Index:
 
     def meta_map(self, root):
         with self.lock:
-            rows = self.db.execute("SELECT path,size,v FROM meta WHERE path LIKE ? ESCAPE '\\' AND length(v)>0",
-                                   (_like(root) + "%",)).fetchall()
+            rows = self.db.execute("SELECT path,size,v FROM meta WHERE inroots(path, ?) AND length(v)>0",
+                                   (_roots_json(root),)).fetchall()
         out = {}
         for p, size, v in rows:
             try:
@@ -307,8 +313,8 @@ class Index:
 
     def count_meta(self, root):
         with self.lock:
-            return self.db.execute("SELECT COUNT(*) FROM meta WHERE path LIKE ? ESCAPE '\\'",
-                                   (_like(root) + "%",)).fetchone()[0]
+            return self.db.execute("SELECT COUNT(*) FROM meta WHERE inroots(path, ?)",
+                                   (_roots_json(root),)).fetchone()[0]
 
     def update(self, root, progress, stop):
         """Erst Metadaten (schnell), dann Bild-Index (CLIP) für alle Bilder unterhalb von root."""
@@ -329,8 +335,8 @@ class Index:
     def _search_vec(self, root, table, q, limit, min_score, per_face=False):
         np = self.np
         with self.lock:
-            rows = self.db.execute(f"SELECT path,v FROM {table} WHERE path LIKE ? ESCAPE '\\' AND length(v)>0",
-                                   (_like(root) + "%",)).fetchall()
+            rows = self.db.execute(f"SELECT path,v FROM {table} WHERE inroots(path, ?) AND length(v)>0",
+                                   (_roots_json(root),)).fetchall()
         if not rows:
             log.warning("Suche in %s: keine analysierten Bilder (%s) im Index", root, table)
             return []
@@ -353,21 +359,41 @@ class Index:
 
     def count_faces(self, root):
         with self.lock:
-            return self.db.execute("SELECT COUNT(*) FROM face WHERE path LIKE ? ESCAPE '\\'",
-                                   (_like(root) + "%",)).fetchone()[0]
+            return self.db.execute("SELECT COUNT(*) FROM face WHERE inroots(path, ?)",
+                                   (_roots_json(root),)).fetchone()[0]
 
     def search(self, root, query, limit=200, min_score=0.20):
         return self._search_vec(root, "img", self.emb.text(query), limit, min_score)
 
     def count(self, root):
         with self.lock:
-            return self.db.execute("SELECT COUNT(*) FROM img WHERE path LIKE ? ESCAPE '\\'",
-                                   (_like(root) + "%",)).fetchone()[0]
+            return self.db.execute("SELECT COUNT(*) FROM img WHERE inroots(path, ?)",
+                                   (_roots_json(root),)).fetchone()[0]
 
 
-def _like(root):
-    root = os.path.join(os.path.abspath(root), "")
-    return root.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+def _roots(root):
+    """Ein Ordner oder eine Liste von Ordnern -> bereinigte Liste (Unterordner eines gewählten Ordners entfallen)."""
+    rs = [root] if isinstance(root, str) else list(root or [])
+    rs = sorted({os.path.join(os.path.abspath(r), "") for r in rs if r}, key=len)
+    out = []
+    for r in rs:
+        if not any(r.startswith(o) for o in out):
+            out.append(r)
+    return out
+
+
+def _roots_json(root):
+    return json.dumps(_roots(root))
+
+
+_PREFIX_CACHE = {}
+
+
+def _inroots(path, roots_json):
+    pre = _PREFIX_CACHE.get(roots_json)
+    if pre is None:
+        pre = _PREFIX_CACHE[roots_json] = tuple(json.loads(roots_json))
+    return 1 if path and path.startswith(pre) else 0
 
 
 def find_videos(root, name_filter, stop, progress=lambda **k: None):

@@ -82,3 +82,19 @@ assert L["a.jpg"]["cam"] == "Canon EOS 80D" and L["a.jpg"]["size"] > 0, L
 v = core.find_videos(tmp2, "", threading.Event()); assert v[0]["dur"] == 90.0
 idx2.db.close(); shutil.rmtree(tmp2, ignore_errors=True)
 print("METADATEN-TESTS OK")
+
+# ---------- Mehrere Ordner ----------
+tmp3 = tempfile.mkdtemp()
+for sub, col in (("A", (255, 0, 0)), ("B", (0, 0, 255)), ("C", (255, 0, 0))):
+    os.makedirs(f"{tmp3}/{sub}/x"); Image.new("RGB", (20, 20), col).save(f"{tmp3}/{sub}/x/{sub}.jpg")
+    open(f"{tmp3}/{sub}/{sub}.mp4", "wb").write(b"0")
+idx3 = core.Index(Fake(), os.path.join(tmp3, "i.db")); ev = threading.Event()
+sel3 = [tmp3 + "/A", tmp3 + "/B", tmp3 + "/A/x"]          # A/x liegt in A -> zählt nur einmal
+assert sorted(core._roots(sel3)) == [tmp3 + "/A/", tmp3 + "/B/"], core._roots(sel3)
+idx3.update(sel3, lambda **k: None, ev)
+assert idx3.count(sel3) == 2 and idx3.count(tmp3 + "/C") == 0
+assert [os.path.basename(r["path"]) for r in idx3.search(sel3, "rot", min_score=0.5)] == ["A.jpg"]
+assert sorted(os.path.basename(v["path"]) for v in core.find_videos(sel3, "", ev)) == ["A.mp4", "B.mp4"]
+assert len(idx3.list_images(sel3)) == 2 and len(idx3.list_images([tmp3 + "/B"])) == 1
+idx3.db.close(); shutil.rmtree(tmp3, ignore_errors=True)
+print("MEHRORDNER-TESTS OK")

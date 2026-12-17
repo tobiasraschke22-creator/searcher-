@@ -89,6 +89,22 @@ def allowed(path):
     return any(os.path.commonpath([p, r]) == r for r in ROOTS if os.path.splitdrive(p)[0] == os.path.splitdrive(r)[0])
 
 
+class UserError(Exception):
+    pass
+
+
+def take_roots(data):
+    """data["root"]: ein Ordner oder eine Liste von Ordnern. Prüft, merkt sie als lesbar und liefert die Liste."""
+    rs = [os.path.abspath(r) for r in core._roots(data.get("root"))]
+    if not rs:
+        raise UserError("Bitte zuerst mindestens einen Ordner wählen")
+    missing = [r for r in rs if not os.path.isdir(r)]
+    if missing:
+        raise UserError("Ordner nicht gefunden (Festplatte angeschlossen?): " + ", ".join(missing))
+    ROOTS.update(rs)
+    return rs
+
+
 def start_job(name, fn):
     if JOBS.get(name, {}).get("running"):
         return False
@@ -153,7 +169,7 @@ def thumb(path, size):
 def ref_search(data):
     """Suche mit Referenzbild: markierter Bereich als Objekt (CLIP) oder als Gesicht (SFace)."""
     from PIL import Image, ImageOps
-    root = os.path.abspath(data["root"]); ROOTS.add(root)
+    root = take_roots(data)
     if data.get("path"):
         if not allowed(data["path"]):
             return {"error": "Bild liegt nicht im gewählten Ordner"}
@@ -247,42 +263,30 @@ class H(BaseHTTPRequestHandler):
                 log.error("Oberfläche: %s", str(data.get("msg", ""))[:2000])
                 return self.send(200, {})
             if u.path == "/api/index":
-                root = os.path.abspath(data["root"])
-                if not os.path.isdir(root):
-                    return self.send(400, {"error": "Ordner nicht gefunden"})
-                ROOTS.add(root)
+                root = take_roots(data)
                 ok = start_job("index", lambda pr, stop: index().update(root, pr, stop))
                 return self.send(200, {"started": ok})
             if u.path == "/api/search":
-                root = os.path.abspath(data["root"]); ROOTS.add(root)
+                root = take_roots(data)
                 res = index().search(root, data["query"], int(data.get("limit", 3000)), float(data.get("min_score", 0.2)))
                 return self.send(200, {"results": index().with_meta(root, res), "indexed": index().count(root)})
             if u.path == "/api/index_faces":
-                root = os.path.abspath(data["root"])
-                if not os.path.isdir(root):
-                    return self.send(400, {"error": "Ordner nicht gefunden"})
-                ROOTS.add(root)
+                root = take_roots(data)
                 ok = start_job("faces", lambda pr, stop: index().update_faces(root, pr, stop))
                 return self.send(200, {"started": ok})
             if u.path == "/api/list_images":
-                root = os.path.abspath(data["root"]); ROOTS.add(root)
+                root = take_roots(data)
                 if not index().count_meta(root):
                     return self.send(200, {"need": "meta"})
                 return self.send(200, {"results": index().list_images(root)})
             if u.path == "/api/index_meta":
-                root = os.path.abspath(data["root"])
-                if not os.path.isdir(root):
-                    return self.send(400, {"error": "Ordner nicht gefunden"})
-                ROOTS.add(root)
+                root = take_roots(data)
                 ok = start_job("meta", lambda pr, stop: index().update_meta(root, pr, stop))
                 return self.send(200, {"started": ok})
             if u.path == "/api/ref_search":
                 return self.send(200, ref_search(data))
             if u.path == "/api/videos":
-                root = os.path.abspath(data["root"])
-                if not os.path.isdir(root):
-                    return self.send(400, {"error": "Ordner nicht gefunden"})
-                ROOTS.add(root)
+                root = take_roots(data)
                 ok = start_job("videos", lambda pr, stop: core.find_videos(root, data.get("filter", ""), stop, pr))
                 return self.send(200, {"started": ok})
             if u.path == "/api/copy":
@@ -295,6 +299,8 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/stop":
                 if data["job"] in STOPS: STOPS[data["job"]].set()
                 return self.send(200, {})
+        except UserError as e:
+            return self.send(400, {"error": str(e)})
         except Exception as e:
             log.error("Fehler bei %s:\n%s", u.path, traceback.format_exc())
             return self.send(500, {"error": f"{type(e).__name__}: {e} (Details im Protokoll)"})

@@ -17,7 +17,7 @@ Treffer einzeln oder alle markieren und in einen anderen Ordner **kopieren** (Or
 - Voraussetzung: Python 3.9+.
 
 ## Benutzung
-1. **Ordner/Festplatte wählen**. Reiter *Bilder*: Die Festplatte wird einmal analysiert (bei vielen Fotos Stunden; auf einer GPU viel schneller). Der Index wird in `~/.bildsucher` gespeichert, spätere Läufe analysieren nur Neues.
+1. **Ordner/Festplatte wählen**: Ein oder mehrere Ordner anhaken (jeweils mit allen Unterordnern). Die Auswahl wird gespeichert, einzelne Ordner lassen sich über das × wieder entfernen. Reiter *Bilder*: Die Festplatte wird einmal analysiert (bei vielen Fotos Stunden; auf einer GPU viel schneller). Der Index wird in `~/.bildsucher` gespeichert, spätere Läufe analysieren nur Neues.
 2. Suchbegriff eingeben (Deutsch oder Englisch), Enter. Zahl im Bild = Ähnlichkeit. Doppelklick = große Ansicht.
 3. Markieren (Klick), *Alle markieren*, dann *Markierte kopieren …* und Zielordner wählen.
 4. **Mit Referenzbild suchen**: Foto hochladen (oder in der Großansicht „Als Referenzbild verwenden“), mit der Maus einen Rahmen um das Gesuchte ziehen und *Objekt / Motiv* oder *Gesicht / Person* wählen.
