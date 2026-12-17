@@ -205,6 +205,7 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
 <dialog id="sdlg"><div class="dlg-h">Einstellungen</div><div class="dlg-b" style="width:min(560px,90vw)">
  <div class="opt" style="margin-top:0"><span>Programm</span><span id="sloc" class="hint" style="margin:0;word-break:break-all"></span></div>
  <div class="hint">Index, KI-Modelle, Ordnerauswahl und gespeicherte Suchen liegen im Ordner <b>daten</b> neben der exe. Liegt Bildsucher auf der externen Festplatte, läuft es an jedem Windows-PC ohne Installation – auch wenn die Festplatte dort einen anderen Laufwerksbuchstaben bekommt.</div>
+ <div class="opt"><span>Index</span><span id="sidx" class="hint" style="margin:0;word-break:break-all">…</span></div>
  <div class="opt"><span>Beim Einstecken</span><label class="chk"><input type="checkbox" id="sauto" onchange="setAuto(this.checked)"><span>Bildsucher automatisch starten, wenn diese Festplatte an <b>diesem PC</b> eingesteckt wird</span></label></div>
  <div class="hint" id="snote"></div></div>
  <div class="dlg-f"><button class="btn p" onclick="sdlg.close()">Fertig</button></div></dialog>
@@ -247,9 +248,14 @@ function setStatus(t){$('stxt').textContent=t}
 /* ---------- Seitenleiste ---------- */
 document.querySelectorAll('.nav[data-v]').forEach(n=>n.onclick=()=>go(n.dataset.v));
 function drawRoots(){const e=$('rootlist');
- e.innerHTML=root.length?root.map(r=>`<div class="nav folder" title="${esc(r)}"><span class="ic">▰</span><span class="lbl">${esc(name(norm(r))||r)}</span><button class="x" data-r="${esc(r)}" title="Entfernen">✕</button></div>`).join('')
+ e.innerHTML=root.length?root.map(r=>`<div class="nav folder" title="${esc(r)}"><span class="ic">▰</span><span class="lbl">${esc(name(norm(r))||r)}</span><span class="cnt" data-c="${esc(r)}"></span><button class="x" style="margin-left:6px" data-r="${esc(r)}" title="Entfernen">✕</button></div>`).join('')
   :'<div class="side-empty">Noch kein Ordner – oben auf ＋ klicken.</div>';
- e.onclick=ev=>{if(ev.target.dataset.r){root=root.filter(x=>x!=ev.target.dataset.r);SS('bs_roots',root);drawRoots()}}}
+ e.onclick=ev=>{if(ev.target.dataset.r){root=root.filter(x=>x!=ev.target.dataset.r);SS('bs_roots',root);drawRoots();render()}};loadCounts()}
+// Transparenz: wie viele Bilder je Ordner schon im Index (auf der Festplatte) stehen
+const nf=n=>Number(n||0).toLocaleString('de-DE');
+async function loadCounts(){if(!root.length)return;let i;try{i=await post('/api/indexinfo',{roots:root})}catch(e){return}
+ for(const r of i.roots||[]){const el=[...document.querySelectorAll('#rootlist .cnt')].find(x=>x.dataset.c==r.root);
+  if(el){el.textContent=r.img?nf(r.img):(r.meta?'–':'neu');el.title=`Im Index: ${nf(r.img)} Bilder KI-analysiert · ${nf(r.meta)} mit Aufnahmedaten · ${nf(r.faces)} auf Gesichter geprüft`+(r.img?'':'\nNoch nicht analysiert – startet beim ersten Suchen.')}}}
 function drawSaved(){const s=LS('bs_saved',[]),e=$('savedlist');
  e.innerHTML=s.length?s.map((x,i)=>`<div class="nav" data-i="${i}"><span class="ic">★</span><span class="lbl">${esc(x.name)}</span><button class="x" data-d="${i}" title="Löschen">✕</button></div>`).join(''):'<div class="side-empty">Noch keine.</div>';
  e.onclick=ev=>{const d=ev.target.dataset.d;if(d!==undefined){s.splice(+d,1);SS('bs_saved',s);drawSaved();return}
@@ -296,7 +302,7 @@ async function nav(p){const d=await get('/api/browse',{path:p});cur=d.path;$('dp
 function toggleRoot(p,add){if(!p)return;const i=root.findIndex(r=>norm(r)==norm(p));if(i>=0&&add!==true)root.splice(i,1);else if(i<0)root.push(p);
  SS('bs_roots',root);drawRoots();drawDChips();nav(cur)}
 function drawDChips(){$('dchips').innerHTML=root.length?'Gewählt: '+root.map(r=>`<b title="${esc(r)}">${esc(name(norm(r))||r)}</b>`).join(', '):'Noch kein Ordner gewählt.'}
-function dlgOk(){if(pickFor=='root'){dlg.close();if(root.length&&JSON.stringify(root)!=dlg._before)startIndex();if(view=='all')listAll();return}
+function dlgOk(){if(pickFor=='root'){dlg.close();render();if(root.length&&JSON.stringify(root)!=dlg._before)startIndex();if(view=='all')listAll();return}
  if(!cur)return;copyDest=cur;$('cdest').textContent=cur;dlg.close();copyPreview()}
 const needRoot=()=>{if(root.length)return false;pickRoots();return true};
 
@@ -305,8 +311,12 @@ function poll(job,then){curJob=job;$('bar').style.display='block';$('stopb').sty
  timer=setInterval(async()=>{let s;try{s=await get('/api/status',{job})}catch(e){return}
   $('bar').className=s.total?'bar':'bar busy';$('bi').style.width=(s.total?100*s.done/s.total:0)+'%';
   const extra=s.rate&&!s.unit?` · ${s.rate}/s · noch ca. ${fmtEta(s.eta)}`:'';
-  setStatus(`${s.phase||({videos:'Suche Videos …',copy:'Kopiere …'}[job]||'Arbeite …')} ${s.total?s.done+' / '+s.total+(s.unit?' '+s.unit:''):''}${s.found!=null&&job=='videos'?' · gefunden: '+s.found:''}${extra}`);
+  setStatus(`${s.phase||({videos:'Suche Videos …',copy:'Kopiere …'}[job]||'Arbeite …')} ${s.total?s.done+' / '+s.total+(s.unit?' '+s.unit:''):''}${s.found!=null&&(job=='videos'||!s.total)?' · '+nf(s.found)+' gefunden':''}${s.known!=null&&s.total!=null?' · '+nf(s.known)+' '+(s.known_txt||'schon im Index'):''}${extra}`);
+  if(['index','meta','faces'].includes(job)&&!raw.length&&view!='map'&&!(view=='people'&&!personSel)&&!(view=='cats'&&!catSel)){
+   if(!$('jobinfo'))$('content').innerHTML=emptyState('◌','Analyse läuft','<div id="jobinfo"></div><div class="hint" style="margin-top:10px">Bereits analysierte Bilder werden aus dem Index übernommen, nur neue oder geänderte Dateien werden bearbeitet.<br>Details unten rechts unter „Protokoll“.</div>');
+   $('jobinfo').textContent=$('stxt').textContent}
   if(!s.running){clearInterval(timer);curJob=null;$('bar').style.display='none';$('stopb').style.display='none';
+   loadCounts();if($('jobinfo'))render();
    if(s.error){setStatus('Fehler: '+s.error);toast('Fehler – Details im Protokoll');return}
    setStatus({index:'Analyse fertig ✓',faces:'Gesichter-Analyse fertig ✓',meta:'Aufnahmedaten gelesen ✓',copy:`Fertig: ${s.copied||0} Dateien ${copyMove?'verschoben':'kopiert'}`+((s.errors||[]).length?` · ${s.errors.length} Fehler (Protokoll)`:''),videos:'Videos gefunden ✓',dupes:'Duplikatsuche fertig ✓',people:'Personen erkannt ✓'}[job]||'Fertig');
    if(then)then(s)}},700)}
@@ -537,6 +547,8 @@ window.addEventListener('unhandledrejection',e=>post('/api/log_client',{msg:'Pro
 /* ---------- Start ---------- */
 // ---------- Einstellungen: portable Festplatte, Autostart beim Einstecken ----------
 async function openSettings(){sdlg.showModal();$('sloc').textContent='…';$('snote').textContent='';
+ post('/api/indexinfo',{roots:root}).then(i=>{$('sidx').innerHTML=`${esc(i.db)} (${fsz(i.size)})<br>Insgesamt: <b>${nf(i.img)}</b> Bilder KI-analysiert · ${nf(i.meta)} mit Aufnahmedaten · ${nf(i.faces)} auf Gesichter geprüft`+
+  (i.roots||[]).map(r=>`<br>${esc(r.root)}: <b>${nf(r.img)}</b> analysiert`).join('')}).catch(()=>{});
  const a=await get('/api/autostart');const cb=$('sauto');
  $('sloc').textContent=a.supported?a.exe+(a.on_system_drive?'':' (Laufwerk '+a.drive+')'):(a.reason||'');
  cb.disabled=!a.supported;cb.checked=!!a.on;

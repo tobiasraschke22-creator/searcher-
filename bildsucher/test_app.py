@@ -454,3 +454,18 @@ assert st["on"] is False
 srv5.shutdown(); app.INDEX, autostart.home_drive = old_idx, old_hd; app.DRIVE_MOVED.clear()
 i5.db.close(); shutil.rmtree(tmp5, ignore_errors=True)
 print("PORTABEL-TESTS OK")
+
+# ---------- Index-Info (Transparenz) ----------
+tmp6 = tempfile.mkdtemp(); d6 = os.path.join(tmp6, "p"); os.makedirs(os.path.join(d6, "u"))
+for n in ("a", "b"): Image.new("RGB", (30, 30), (255, 0, 0)).save(os.path.join(d6, n + ".jpg"))
+Image.new("RGB", (30, 30), (0, 0, 255)).save(os.path.join(d6, "u", "c.jpg"))
+i6 = core.Index(Fake(), os.path.join(tmp6, "i.db")); seen = []
+i6.update(os.path.join(d6, "u"), lambda **k: seen.append(k), threading.Event())
+i6.update(d6, lambda **k: seen.append(k), threading.Event())
+last = [k for k in seen if k.get("known") is not None][-1]
+assert last["known"] == 1 and last["total"] == 2 and last["known_txt"] == "schon KI-analysiert", last
+inf = i6.info([d6, os.path.join(d6, "u"), 5])
+assert inf["img"] == 3 and inf["meta"] == 3 and inf["faces"] == 0 and inf["size"] > 0
+assert [(r["img"], r["meta"]) for r in inf["roots"]] == [(3, 3), (1, 1)], inf
+i6.db.close(); shutil.rmtree(tmp6, ignore_errors=True)
+print("INDEX-INFO-TESTS OK")

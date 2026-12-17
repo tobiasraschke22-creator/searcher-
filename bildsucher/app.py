@@ -105,6 +105,17 @@ def check_drive():
         log.exception("Laufwerksprüfung fehlgeschlagen: %s", e)
 
 
+def log_index_info():
+    try:
+        i = index().info()
+        log.info("Index-Datei: %s (%.1f MB) – KI-analysiert: %d Bilder, Aufnahmedaten: %d, Gesichter-Analyse: %d Bilder",
+                 i["db"], i["size"] / 1048576, i["img"], i["meta"], i["faces"])
+        if not i["img"] and not i["meta"]:
+            log.info("Index ist leer – beim ersten Suchen werden die Bilder analysiert")
+    except Exception as e:
+        log.exception("Index nicht lesbar: %s", e)
+
+
 def page():
     with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
         html = f.read()
@@ -417,6 +428,9 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/log_client":   # Fehler aus der Oberfläche (JavaScript)
                 log.error("Oberfläche: %s", str(data.get("msg", ""))[:2000])
                 return self.send(200, {})
+            if u.path == "/api/indexinfo":
+                rs = data.get("roots") or []
+                return self.send(200, index().info([r for r in rs if isinstance(r, str)][:50]))
             if u.path == "/api/prefs":
                 k = str(data.get("k", ""))
                 if not k or len(k) > 64:
@@ -604,6 +618,7 @@ def main():
     for l in sysinfo():
         log.info(l)
     check_drive()
+    log_index_info()
     port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     url = f"http://127.0.0.1:{srv.server_port}/"

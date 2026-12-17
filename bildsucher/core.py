@@ -277,6 +277,7 @@ class Index:
         self.np = np
         self.emb = embedder
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        self.db_path = os.path.abspath(db_path)
         self.db = sqlite3.connect(db_path, check_same_thread=False)
         self.db.create_function("inroots", 2, _inroots, deterministic=True)
         self.lock = threading.Lock()
@@ -358,12 +359,33 @@ class Index:
         log.info("Laufwerkswechsel %s -> %s: %d Index-Einträge angepasst", old, new, total)
         return total
 
+    def info(self, roots=()):
+        """Was steht im Index? Für die Anzeige in der Oberfläche (Transparenz)."""
+        out = {"db": self.db_path, "size": os.path.getsize(self.db_path) if os.path.exists(self.db_path) else 0}
+        with self.lock:
+            for key, table in (("img", "img"), ("meta", "meta2"), ("faces", "face2")):
+                out[key] = self.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            out["roots"] = []
+            for r in roots or []:
+                if not isinstance(r, str) or not r:
+                    continue
+                rj = _roots_json(r)
+                out["roots"].append({"root": r, **{key: self.db.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE inroots(path, ?)", (rj,)).fetchone()[0]
+                    for key, table in (("img", "img"), ("meta", "meta2"), ("faces", "face2"))}})
+        return out
+
     def _sync(self, root, table, progress, stop, label, load, encode, before=None, B=32):
         """Gemeinsamer Ablauf für Bild- und Gesichtsindex: nur neue/geänderte Dateien werden bearbeitet."""
-        progress(phase="Suche Bilder auf dem Laufwerk …", done=0, total=0, unit="", rate=0)
+        progress(phase="Suche Bilder auf dem Laufwerk …", done=0, total=0, unit="", rate=0, found=0, known=None)
         log.info("[%s] Durchsuche %s nach Bildern …", table, root)
         t_scan = time.time()
-        files = list(walk_files(root, IMAGE_EXT, stop))
+        files, t_prog = [], time.time()
+        for f in walk_files(root, IMAGE_EXT, stop):
+            files.append(f)
+            if time.time() - t_prog > 0.5:
+                t_prog = time.time()
+                progress(phase="Suche Bilder auf dem Laufwerk …", found=len(files))
         log.info("[%s] %d Bilddateien gefunden in %.1f s", table, len(files), time.time() - t_scan)
         with self.lock:
             known = {r[0]: (r[1], r[2]) for r in
@@ -384,7 +406,9 @@ class Index:
                  table, len(files) - total, total, len(gone))
         if total and before:
             before(len(files))
-        progress(phase=label, done=0, total=total, found=len(files), unit="")
+        progress(phase=label, done=0, total=total, found=len(files), known=len(files) - total, unit="",
+                 known_txt={"img": "schon KI-analysiert", "meta2": "Aufnahmedaten schon gelesen",
+                            "face2": "schon auf Gesichter geprüft"}.get(table, "schon im Index"))
         t0, bad_n, last_log = time.time(), 0, time.time()
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
             for i in range(0, total, B):
