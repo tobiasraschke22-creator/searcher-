@@ -23,10 +23,14 @@ table{width:100%;border-collapse:collapse;background:var(--card)}td,th{padding:6
 dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx);width:min(560px,92vw)}
 #dl{max-height:300px;overflow:auto;border:1px solid var(--bd);border-radius:6px}#dl div{padding:6px 10px;cursor:pointer}#dl div:hover{background:var(--bg)}
 #big{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;z-index:20}#big img{max-width:95vw;max-height:95vh}
+#logp{position:fixed;left:0;right:0;bottom:0;height:38vh;background:#0f1115;color:#d1d5db;z-index:15;display:none;flex-direction:column;border-top:2px solid var(--ac)}
+#logp .row{padding:6px 12px;margin:0;background:#1a1d24}#logt{flex:1;overflow:auto;margin:0;padding:8px 12px;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+#logt .WARNING{color:#fbbf24}#logt .ERROR,#logt .CRITICAL{color:#f87171;font-weight:600}
 </style></head><body>
 <header>
  <div class="row tabs"><b style="font-size:18px">🔎 Bildsucher</b>
-  <button id="tI" class="on" onclick="tab('i')">Bilder</button><button id="tV" onclick="tab('v')">Videos</button></div>
+  <button id="tI" class="on" onclick="tab('i')">Bilder</button><button id="tV" onclick="tab('v')">Videos</button>
+  <button id="lb" style="margin-left:auto" onclick="toggleLog()">🧾 Protokoll <span id="lerr" style="display:none;background:#ef4444;color:#fff;border-radius:9px;padding:0 6px;font-size:12px"></span></button></div>
  <div class="row"><button onclick="pick('root')">📁 Ordner/Festplatte wählen</button><span id="root" class="mu">– noch keiner gewählt –</span></div>
  <div id="pI"><div class="row"><input id="q" type="text" placeholder="z. B. rote Katze, Strand bei Sonnenuntergang, Auto …" onkeydown="if(event.key=='Enter')search()">
   <button class="p" onclick="search()">Suchen</button>
@@ -42,6 +46,9 @@ dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);colo
 <main><div id="msg" class="mu"></div><div id="grid"></div><table id="tb" style="display:none"></table></main>
 <dialog id="dlg"><h3 style="margin-top:0">Ordner wählen</h3><div class="mu" id="dp"></div><div id="dl"></div>
  <div class="row" style="justify-content:flex-end"><button onclick="dlg.close()">Abbrechen</button><button class="p" onclick="choose()">Diesen Ordner nehmen</button></div></dialog>
+<div id="logp"><div class="row"><b>Protokoll</b><span class="mu" style="color:#9ca3af">– zeigt genau, was das Programm tut. Bei Problemen: „Alles kopieren“ und in den Chat einfügen.</span>
+ <label style="margin-left:auto;font-size:13px"><input type="checkbox" id="lonly"> nur Warnungen/Fehler</label>
+ <button class="p" onclick="copyLog()">📋 Alles kopieren</button><button onclick="toggleLog()">Schließen</button></div><pre id="logt"></pre></div>
 <div id="big" onclick="this.style.display='none'"><img><button class="p" style="position:fixed;bottom:20px;left:50%;transform:translateX(-50%)" onclick="event.stopPropagation();$('big').style.display='none';openRef(bigPath)">📷 Als Referenzbild verwenden</button></div>
 <dialog id="rdlg" style="width:auto;max-width:94vw"><h3 style="margin-top:0">Mit Referenzbild suchen</h3>
  <div class="row"><input type="file" id="rf" accept="image/*">
@@ -127,4 +134,24 @@ async function doRef(){const m=lastRef.mode;$('msg').textContent='Suche ähnlich
  if(r.need){$('msg').textContent=(r.need=='faces'?'Gesichter':'Bilder')+' werden einmalig analysiert – danach startet die Suche automatisch.';
   await post(r.need=='faces'?'/api/index_faces':'/api/index',{root});poll(r.need=='faces'?'faces':'index',doRef);return}
  items=r.results;sel.clear();$('msg').textContent=items.length+' ähnliche Bilder ('+(m=='gesicht'?'Gesicht':'Objekt')+')';render()}
+let logLines=[],logLast=0,errN=0,connLost=false;
+async function pullLog(){try{const r=await get('/api/log',{since:logLast});
+ if(connLost){connLost=false;addLine([0,'INFO','Verbindung zum Programm wieder da'])}
+ for(const l of r.lines){addLine(l);if(l[1]=='ERROR'||l[1]=='CRITICAL'){errN++}}logLast=r.last;
+ $('lerr').textContent=errN;$('lerr').style.display=errN?'':'none'}
+ catch(e){if(!connLost){connLost=true;errN++;addLine([0,'ERROR',new Date().toLocaleTimeString()+' Keine Verbindung zum Programm – ist das schwarze Fenster noch offen? ('+e+')'])}}}
+function addLine(l){logLines.push(l);if(logLines.length>5000)logLines.shift();
+ if($('logp').style.display=='flex'&&(!$('lonly').checked||l[1]!='INFO'))appendLine(l)}
+function appendLine(l){const t=$('logt'),end=t.scrollTop+t.clientHeight>=t.scrollHeight-20,d=document.createElement('div');
+ d.className=l[1];d.textContent=l[2];t.appendChild(d);if(end)t.scrollTop=t.scrollHeight}
+function redrawLog(){$('logt').innerHTML='';for(const l of logLines)if(!$('lonly').checked||l[1]!='INFO')appendLine(l);$('logt').scrollTop=1e9}
+function toggleLog(){const p=$('logp');p.style.display=p.style.display=='flex'?'none':'flex';if(p.style.display=='flex'){errN=0;$('lerr').style.display='none';redrawLog()}}
+$('lonly').onchange=redrawLog;
+async function copyLog(){let info=[];try{info=(await get('/api/sysinfo')).lines}catch(e){}
+ const txt=['=== Bildsucher-Protokoll ===',...info,'Browser: '+navigator.userAgent,'---',...logLines.map(l=>l[2])].join('\n');
+ try{await navigator.clipboard.writeText(txt)}catch(e){const a=document.createElement('textarea');a.value=txt;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove()}
+ alert('Protokoll kopiert ('+logLines.length+' Zeilen). Jetzt einfach im Chat einfügen (Strg+V).')}
+window.addEventListener('error',e=>post('/api/log_client',{msg:e.message+' @ '+e.filename+':'+e.lineno}).catch(()=>{}));
+window.addEventListener('unhandledrejection',e=>post('/api/log_client',{msg:'Promise: '+(e.reason&&e.reason.stack||e.reason)}).catch(()=>{}));
+pullLog();setInterval(pullLog,1500);
 </script></body></html>

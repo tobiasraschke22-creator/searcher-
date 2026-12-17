@@ -29,6 +29,9 @@ jobs:
           if ((Get-Item gesichtsmodelle\sface.onnx).Length -lt 1000000) { throw "SFace-Modell unvollständig" }
       - name: Tests
         run: python test_app.py
+      - name: Versionsnummer
+        shell: pwsh
+        run: '"Build ${{ github.run_number }} ($("${{ github.sha }}".Substring(0,7)), $(Get-Date -Format yyyy-MM-dd))" | Out-File -Encoding utf8 version.txt'
       - name: exe bauen
         run: pyinstaller --noconfirm bildsucher.spec
       - name: Selbsttest der exe (startet und liefert die Oberfläche)

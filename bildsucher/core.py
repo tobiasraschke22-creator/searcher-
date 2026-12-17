@@ -1,6 +1,8 @@
 """Kernlogik: Dateisuche, Bild-Index (CLIP), Kopieren. Keine GUI-Abhängigkeiten."""
-import os, sqlite3, threading, shutil, time
+import os, sqlite3, threading, shutil, time, logging
 from concurrent.futures import ThreadPoolExecutor
+
+log = logging.getLogger("bildsucher")
 
 IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp",
              ".heic", ".heif", ".avif", ".ico", ".jfif", ".ppm", ".pgm", ".tga", ".dib"}
@@ -24,7 +26,7 @@ DB_PATH = os.path.join(DATA_DIR, "index.db")
 
 def walk_files(root, exts, stop=None):
     """Liefert (pfad, größe, mtime) aller Dateien mit passender Endung. Fehler werden übersprungen."""
-    for dp, dns, fns in os.walk(root, onerror=lambda e: None):
+    for dp, dns, fns in os.walk(root, onerror=lambda e: log.warning("Ordner nicht lesbar: %s", e)):
         if stop and stop.is_set():
             return
         dns[:] = [d for d in dns if d.lower() not in SKIP_DIRS]
@@ -53,9 +55,14 @@ class Embedder:
 
     def _load(self):
         if self._img is None:
+            t = time.time()
+            log.info("Lade KI-Modelle: %s | %s", _model_path("clip-ViT-B-32"), _model_path("clip-ViT-B-32-multilingual-v1"))
             from sentence_transformers import SentenceTransformer
             self._img = SentenceTransformer(_model_path("clip-ViT-B-32"))
             self._txt = SentenceTransformer(_model_path("clip-ViT-B-32-multilingual-v1"))
+            import torch
+            log.info("KI-Modelle geladen in %.1f s (torch %s, %d CPU-Threads, GPU: %s)", time.time() - t,
+                     torch.__version__, torch.get_num_threads(), torch.cuda.is_available())
 
     def images(self, pil_images):
         self._load()
@@ -75,7 +82,8 @@ def load_for_embedding(path):
         im = im.convert("RGB")
         im.thumbnail((448, 448))
         return im
-    except Exception:
+    except Exception as e:
+        log.warning("Bild nicht lesbar, übersprungen: %s (%s: %s)", path, type(e).__name__, e)
         return None
 
 
@@ -93,6 +101,7 @@ def _face_model_dir():
             return d
     import urllib.request
     d = os.path.join(DATA_DIR, "gesichtsmodelle")
+    log.warning("Gesichtsmodelle nicht mitgeliefert – lade sie herunter nach %s", d)
     os.makedirs(d, exist_ok=True)
     for f, u in FACE_MODELS.items():
         urllib.request.urlretrieve("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" + u,
@@ -106,6 +115,7 @@ class FaceModel:
         import cv2
         self.cv2 = cv2
         d = _face_model_dir()
+        log.info("Lade Gesichtserkennung aus %s (OpenCV %s)", d, cv2.__version__)
         self.det = cv2.FaceDetectorYN.create(os.path.join(d, "yunet.onnx"), "", (320, 320), 0.8, 0.3, 5000)
         self.rec = cv2.FaceRecognizerSF.create(os.path.join(d, "sface.onnx"), "")
         self.lock = threading.Lock()  # OpenCV-Netze sind nicht threadsicher
@@ -172,7 +182,8 @@ def load_for_faces(path):
         im = Image.open(path)
         im.draft("RGB", (1600, 1600))
         return pil_to_bgr(im)
-    except Exception:
+    except Exception as e:
+        log.warning("Bild nicht lesbar, übersprungen: %s (%s: %s)", path, type(e).__name__, e)
         return None
 
 
@@ -216,7 +227,10 @@ class Index:
     def _sync(self, root, table, progress, stop, label, load, encode, before=None, B=32):
         """Gemeinsamer Ablauf für Bild- und Gesichtsindex: nur neue/geänderte Dateien werden bearbeitet."""
         progress(phase="Suche Bilder auf dem Laufwerk …", done=0, total=0, unit="", rate=0)
+        log.info("[%s] Durchsuche %s nach Bildern …", table, root)
+        t_scan = time.time()
         files = list(walk_files(root, IMAGE_EXT, stop))
+        log.info("[%s] %d Bilddateien gefunden in %.1f s", table, len(files), time.time() - t_scan)
         with self.lock:
             known = {r[0]: (r[1], r[2]) for r in
                      self.db.execute(f"SELECT path,size,mtime FROM {table} WHERE path LIKE ? ESCAPE '\\'",
@@ -229,10 +243,12 @@ class Index:
                 self.db.executemany(f"DELETE FROM {table} WHERE path=?", [(p,) for p in gone])
                 self.db.commit()
         total, done = len(todo), 0
+        log.info("[%s] Schon im Index: %d, neu/geändert: %d, nicht mehr vorhanden (entfernt): %d",
+                 table, len(files) - total, total, len(gone))
         if total and before:
             before(len(files))
         progress(phase=label, done=0, total=total, found=len(files), unit="")
-        t0 = time.time()
+        t0, bad_n, last_log = time.time(), 0, time.time()
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
             for i in range(0, total, B):
                 if stop.is_set():
@@ -240,6 +256,7 @@ class Index:
                 chunk = todo[i:i + B]
                 ims = list(ex.map(lambda f: load(f[0]), chunk))
                 ok = [(f, im) for f, im in zip(chunk, ims) if im is not None]
+                bad_n += len(chunk) - len(ok)
                 vals = encode([im for _, im in ok]) if ok else []
                 rows = [(f[0], f[1], f[2], v) for (f, _), v in zip(ok, vals)]
                 # Defekte Bilder merken (leerer Eintrag), damit sie nicht jedes Mal neu versucht werden
@@ -250,6 +267,14 @@ class Index:
                 done += len(chunk)
                 rate = done / max(time.time() - t0, 1e-6)
                 progress(done=done, total=total, rate=round(rate, 1), eta=int((total - done) / rate))
+                if time.time() - last_log > 30:
+                    last_log = time.time()
+                    log.info("[%s] %d / %d (%.1f Bilder/s, noch ca. %d Min, nicht lesbar bisher: %d)",
+                             table, done, total, rate, (total - done) / rate / 60, bad_n)
+        if stop.is_set():
+            log.warning("[%s] Abgebrochen bei %d / %d – Fortschritt ist gespeichert", table, done, total)
+        log.info("[%s] Fertig: %d bearbeitet, davon nicht lesbar: %d, Dauer %.1f Min",
+                 table, done, bad_n, (time.time() - t0) / 60)
         progress(phase="Fertig", unit="", done=done, total=total, found=len(files))
 
     def update(self, root, progress, stop):
@@ -271,6 +296,7 @@ class Index:
             rows = self.db.execute(f"SELECT path,v FROM {table} WHERE path LIKE ? ESCAPE '\\' AND length(v)>0",
                                    (_like(root) + "%",)).fetchall()
         if not rows:
+            log.warning("Suche in %s: keine analysierten Bilder (%s) im Index", root, table)
             return []
         q = q.astype("float32")
         if per_face:  # bester Treffer unter allen Gesichtern eines Bildes
@@ -278,7 +304,10 @@ class Index:
         else:
             s = np.vstack([np.frombuffer(v, dtype="float32") for _, v in rows]) @ q
         order = np.argsort(-s)[:limit]
-        return [{"path": rows[i][0], "score": float(s[i])} for i in order if s[i] >= min_score]
+        res = [{"path": rows[i][0], "score": float(s[i])} for i in order if s[i] >= min_score]
+        log.info("Suche (%s): %d Bilder verglichen, bester Wert %.3f, %d Treffer ab Schwelle %.2f",
+                 table, len(rows), float(s.max()), len(res), min_score)
+        return res
 
     def search_image(self, root, pil_crop, limit=300, min_score=0.6):
         return self._search_vec(root, "img", self.emb.images([pil_crop])[0], limit, min_score)
@@ -308,6 +337,8 @@ def _like(root):
 def find_videos(root, name_filter, stop, progress=lambda **k: None):
     out = []
     q = (name_filter or "").lower().strip()
+    t = time.time()
+    log.info("Suche Videos in %s (Filter: %r) …", root, q)
     for p, size, mt in walk_files(root, VIDEO_EXT, stop):
         if q and q not in p.lower():
             continue
@@ -315,11 +346,13 @@ def find_videos(root, name_filter, stop, progress=lambda **k: None):
         if len(out) % 50 == 0:
             progress(found=len(out))
     out.sort(key=lambda x: x["path"].lower())
+    log.info("%d Videos gefunden (%.1f GB) in %.1f s", len(out), sum(x["size"] for x in out) / 1e9, time.time() - t)
     return out
 
 
 def copy_files(paths, dest, progress, stop):
     """Kopiert Dateien nach dest; bei Namenskonflikt wird (2), (3) … angehängt. Originale bleiben unverändert."""
+    log.info("Kopiere %d Dateien nach %s", len(paths), dest)
     os.makedirs(dest, exist_ok=True)
     errors, copied = [], 0
     for i, src in enumerate(paths):
@@ -335,5 +368,7 @@ def copy_files(paths, dest, progress, stop):
             copied += 1
         except Exception as e:
             errors.append(f"{src}: {e}")
+            log.error("Kopieren fehlgeschlagen: %s -> %s (%s: %s)", src, target, type(e).__name__, e)
         progress(done=i + 1, total=len(paths), copied=copied, errors=errors)
+    log.info("Kopieren fertig: %d kopiert, %d Fehler", copied, len(errors))
     return copied, errors

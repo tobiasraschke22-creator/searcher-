@@ -25,5 +25,7 @@ Treffer einzeln oder alle markieren und in einen anderen Ordner **kopieren** (Or
    - Gesicht: findet dieselbe Person. Beim ersten Mal werden alle Bilder einmalig nach Gesichtern analysiert. Sehr kleine, verdeckte oder seitliche Gesichter werden oft nicht erkannt.
 5. Reiter *Videos*: *Videos auflisten* zeigt alle Videodateien (optional nach Dateiname filtern), markieren und kopieren wie oben. Der Inhalt der Videos wird nicht analysiert.
 
+**Bei Problemen:** oben rechts auf **🧾 Protokoll** klicken. Dort steht live, was das Programm tut. Mit *Alles kopieren* landet es samt Systeminfos in der Zwischenablage, zum Einfügen in eine Fehlermeldung. Dasselbe steht auch in `daten\bildsucher.log` neben der exe.
+
 Hinweis: Die Suche ist ein Ähnlichkeitsmodell (CLIP), kein Garant – "Genauigkeit" regelt, wie streng gefiltert wird.
 Tests: `python test_app.py`.

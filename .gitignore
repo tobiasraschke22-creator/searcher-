@@ -4,3 +4,4 @@ build/
 dist/
 *.zip
 bildsucher/gesichtsmodelle/
+bildsucher/version.txt

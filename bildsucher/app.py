@@ -2,7 +2,69 @@
 import os, sys, json, io, threading, secrets, webbrowser, string, hashlib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+import logging, logging.handlers, collections, platform, traceback, time
 import core
+
+# ---------- Protokoll (Konsole in der App + Datei daten/bildsucher.log) ----------
+LOG_LINES = collections.deque(maxlen=5000)   # (nr, level, text)
+LOG_NR = [0]
+LOG_LOCK = threading.Lock()
+
+
+class _MemHandler(logging.Handler):
+    def emit(self, rec):
+        txt = self.format(rec)
+        with LOG_LOCK:
+            LOG_NR[0] += 1
+            LOG_LINES.append((LOG_NR[0], rec.levelname, txt))
+
+
+def _setup_logging():
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%H:%M:%S")
+    handlers = [_MemHandler(), logging.StreamHandler(sys.stdout)]
+    try:
+        os.makedirs(core.DATA_DIR, exist_ok=True)
+        handlers.append(logging.handlers.RotatingFileHandler(os.path.join(core.DATA_DIR, "bildsucher.log"),
+                                                             maxBytes=5_000_000, backupCount=2, encoding="utf-8"))
+    except Exception:
+        pass
+    root = logging.getLogger()
+    root.setLevel(logging.WARNING)            # fremde Bibliotheken: nur Warnungen/Fehler
+    for h in handlers:
+        h.setFormatter(fmt); root.addHandler(h)
+    logging.getLogger("bildsucher").setLevel(logging.INFO)
+    logging.captureWarnings(True)
+
+    def hook(et, ev, tb):
+        logging.getLogger("bildsucher").critical("Unbehandelter Fehler:\n%s", "".join(traceback.format_exception(et, ev, tb)))
+    sys.excepthook = hook
+    threading.excepthook = lambda a: hook(a.exc_type, a.exc_value, a.exc_traceback)
+
+
+log = logging.getLogger("bildsucher")
+
+
+def version():
+    try:
+        with open(os.path.join(HERE, "version.txt"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return "Entwicklerversion"
+
+
+def sysinfo():
+    import shutil as _sh
+    lines = [f"Bildsucher {version()}", f"System: {platform.platform()} | Python {platform.python_version()} | "
+             f"CPU-Kerne: {os.cpu_count()} | portable exe: {bool(getattr(sys, 'frozen', False))}",
+             f"Programmordner: {os.path.dirname(sys.executable if getattr(sys, 'frozen', False) else os.path.abspath(__file__))}",
+             f"Datenordner: {core.DATA_DIR}",
+             f"KI-Modelle: {core._model_path('clip-ViT-B-32')} | offline: {os.environ.get('HF_HUB_OFFLINE', '0')}"]
+    try:
+        tot, used, free = _sh.disk_usage(core.DATA_DIR)
+        lines.append(f"Freier Speicher am Datenordner: {free / 1e9:.1f} GB")
+    except Exception:
+        pass
+    return lines
 
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 TOKEN = secrets.token_urlsafe(16)
@@ -37,10 +99,14 @@ def start_job(name, fn):
         st.update(kw)
 
     def run():
+        t = time.time()
+        log.info("Aufgabe gestartet: %s", name)
         try:
             st["result"] = fn(progress, stop)
+            log.info("Aufgabe beendet: %s (%.1f s)", name, time.time() - t)
         except Exception as e:
             st["error"] = f"{type(e).__name__}: {e}"
+            log.error("Aufgabe %s fehlgeschlagen:\n%s", name, traceback.format_exc())
         finally:
             st["running"] = False
     threading.Thread(target=run, daemon=True).start()
@@ -103,6 +169,7 @@ def ref_search(data):
         H, W = bgr.shape[:2]
         v = core.faces().face_in_region(bgr, [rect[0] * W, rect[1] * H, rect[2] * W, rect[3] * H] if rect else None)
         if v is None:
+            log.warning("Referenzbild: kein Gesicht im markierten Bereich %s gefunden (Bildgröße %dx%d)", rect, W, H)
             return {"error": "Im markierten Bereich wurde kein Gesicht erkannt – Rahmen etwas größer ziehen "
                              "oder ein Foto nehmen, auf dem das Gesicht gut von vorn zu sehen ist."}
         return {"results": index().search_face(root, v, limit, ms)}
@@ -118,6 +185,8 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def send(self, code, body, ctype="application/json"):
+        if code >= 400 and isinstance(body, dict):
+            log.warning("Antwort %d auf %s: %s", code, urlparse(self.path).path, body.get("error"))
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
@@ -142,6 +211,13 @@ class H(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/browse":
                 return self.send(200, browse(q.get("path", [""])[0]))
+            if u.path == "/api/log":
+                since = int(q.get("since", ["0"])[0])
+                with LOG_LOCK:
+                    lines = [l for l in LOG_LINES if l[0] > since]
+                return self.send(200, {"lines": lines, "last": LOG_NR[0]})
+            if u.path == "/api/sysinfo":
+                return self.send(200, {"lines": sysinfo()})
             if u.path == "/api/status":
                 st = {k: v for k, v in JOBS.get(q["job"][0], {}).items() if k != "result"}
                 return self.send(200, st)
@@ -153,6 +229,7 @@ class H(BaseHTTPRequestHandler):
                     return self.send(403, {"error": "forbidden"})
                 return self.send(200, thumb(p, int(q.get("size", ["220"])[0])), "image/jpeg")
         except Exception as e:
+            log.warning("Fehler bei %s (%s): %s: %s", u.path, q.get("path", [""])[0], type(e).__name__, e)
             return self.send(500, {"error": str(e)})
         self.send(404, {"error": "not found"})
 
@@ -161,7 +238,14 @@ class H(BaseHTTPRequestHandler):
         if not self.authed(q):
             return self.send(403, {"error": "forbidden"})
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        short = {k: (v if k not in ("image", "paths") else (f"<{len(v)} Einträge>" if k == "paths" else "<Bilddaten>"))
+                 for k, v in data.items()}
+        if u.path != "/api/log_client":
+            log.info("Aktion %s %s", u.path, json.dumps(short, ensure_ascii=False))
         try:
+            if u.path == "/api/log_client":   # Fehler aus der Oberfläche (JavaScript)
+                log.error("Oberfläche: %s", str(data.get("msg", ""))[:2000])
+                return self.send(200, {})
             if u.path == "/api/index":
                 root = os.path.abspath(data["root"])
                 if not os.path.isdir(root):
@@ -200,14 +284,19 @@ class H(BaseHTTPRequestHandler):
                 if data["job"] in STOPS: STOPS[data["job"]].set()
                 return self.send(200, {})
         except Exception as e:
-            return self.send(500, {"error": f"{type(e).__name__}: {e}"})
+            log.error("Fehler bei %s:\n%s", u.path, traceback.format_exc())
+            return self.send(500, {"error": f"{type(e).__name__}: {e} (Details im Protokoll)"})
         self.send(404, {"error": "not found"})
 
 
 def main():
+    _setup_logging()
+    for l in sysinfo():
+        log.info(l)
     port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     url = f"http://127.0.0.1:{srv.server_port}/"
+    log.info("Oberfläche erreichbar unter %s", url)
     print("Bildsucher läuft:", url, flush=True)
     print("Dieses Fenster offen lassen. Zum Beenden einfach schließen.", flush=True)
     if "--no-browser" not in sys.argv:

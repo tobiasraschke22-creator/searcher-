@@ -2,6 +2,8 @@
 from PyInstaller.utils.hooks import collect_all, copy_metadata
 import os
 datas, binaries, hidden = [("index.html", ".")], [], []
+if os.path.isfile("version.txt"):  # vom GitHub-Build geschrieben
+    datas.append(("version.txt", "."))
 if os.path.isdir("gesichtsmodelle"):  # vom GitHub-Build heruntergeladen
     datas.append(("gesichtsmodelle", "gesichtsmodelle"))
 for pkg in ["sentence_transformers", "transformers", "tokenizers", "safetensors", "huggingface_hub", "pillow_heif", "kernels"]:
