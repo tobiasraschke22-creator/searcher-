@@ -50,6 +50,8 @@ jobs:
           python -c "from PIL import Image; Image.new('RGB',(64,64),(200,30,30)).save('testbilder/rot.jpg')"
           $env:HTTPS_PROXY = "http://127.0.0.1:9"; $env:HTTP_PROXY = "http://127.0.0.1:9"
           $p = Start-Process dist\Bildsucher\Bildsucher.exe -ArgumentList "--no-browser","--port","8766" -PassThru
+          # gesperrtes Internet nur für die exe, nicht für die Testabfragen
+          Remove-Item Env:HTTPS_PROXY, Env:HTTP_PROXY
           Start-Sleep 15
           $html = (Invoke-WebRequest http://127.0.0.1:8766/ -UseBasicParsing).Content
           $tok = [regex]::Match($html, 'const T="([^"]+)"').Groups[1].Value
