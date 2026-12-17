@@ -41,13 +41,36 @@ jobs:
           if ($r.Content -notmatch "Bildsucher") { exit 1 }
       - name: KI-Modelle mitliefern (kein Download beim Nutzer nötig)
         env:
-          HF_HOME: ${{ github.workspace }}\bildsucher\dist\Bildsucher\daten\modelle
-        run: python -c "from sentence_transformers import SentenceTransformer as S; S('clip-ViT-B-32'); S('clip-ViT-B-32-multilingual-v1')"
+          HF_HOME: ${{ runner.temp }}\hf
+        run: python -c "from sentence_transformers import SentenceTransformer as S; [S(n).save('dist/Bildsucher/daten/modelle/' + n) for n in ('clip-ViT-B-32', 'clip-ViT-B-32-multilingual-v1')]"
+      - name: Selbsttest mit mitgelieferten Modellen ohne Internet
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force testbilder | Out-Null
+          python -c "from PIL import Image; Image.new('RGB',(64,64),(200,30,30)).save('testbilder/rot.jpg')"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"; $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $p = Start-Process dist\Bildsucher\Bildsucher.exe -ArgumentList "--no-browser","--port","8766" -PassThru
+          Start-Sleep 15
+          $html = (Invoke-WebRequest http://127.0.0.1:8766/ -UseBasicParsing).Content
+          $tok = [regex]::Match($html, 'const T="([^"]+)"').Groups[1].Value
+          $root = (Resolve-Path testbilder).Path
+          $body = @{ root = $root } | ConvertTo-Json
+          Invoke-RestMethod -Method Post "http://127.0.0.1:8766/api/index?t=$tok" -Body $body | Out-Null
+          for ($i = 0; $i -lt 60; $i++) { Start-Sleep 3; $s = Invoke-RestMethod "http://127.0.0.1:8766/api/status?t=$tok&job=index"; if (-not $s.running) { break } }
+          $s | ConvertTo-Json
+          $body = @{ root = $root; query = "rot"; min_score = 0 } | ConvertTo-Json
+          $r = Invoke-RestMethod -Method Post "http://127.0.0.1:8766/api/search?t=$tok" -Body $body
+          Stop-Process $p
+          if ($s.error -or $r.results.Count -ne 1) { throw "Offline-Selbsttest fehlgeschlagen" }
+          Remove-Item -Recurse -Force dist\Bildsucher\daten\index.db, dist\Bildsucher\daten\thumbs -ErrorAction SilentlyContinue
       - name: ZIP erstellen
         shell: pwsh
         run: |
           Copy-Item README.md dist\Bildsucher\LIESMICH.md
-          Compress-Archive dist\Bildsucher Bildsucher-Windows.zip
+          7z a -tzip -mx=5 Bildsucher-Windows.zip .\dist\Bildsucher | Out-Null
+          $mb = [math]::Round((Get-Item Bildsucher-Windows.zip).Length / 1MB)
+          "ZIP-Größe: $mb MB"
+          if ($mb -gt 2000) { throw "ZIP größer als 2 GB (GitHub-Grenze)" }
       - name: Als Release veröffentlichen
         uses: softprops/action-gh-release@v2
         with:

@@ -14,7 +14,7 @@ if getattr(sys, "frozen", False):
     # Portable .exe: alles (Index, Vorschaubilder, KI-Modelle) im Ordner "daten" neben der exe
     DATA_DIR = os.path.join(os.path.dirname(sys.executable), "daten")
     os.environ.setdefault("HF_HOME", os.path.join(DATA_DIR, "modelle"))
-    if os.path.isdir(os.path.join(DATA_DIR, "modelle", "hub")):
+    if os.path.isdir(os.path.join(DATA_DIR, "modelle", "hub")) or os.path.isdir(os.path.join(DATA_DIR, "modelle", "clip-ViT-B-32")):
         # Modelle liegen bei: nie ins Internet gehen (Firmen-Firewalls lassen sonst alles hängen)
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
 else:
@@ -40,6 +40,12 @@ def walk_files(root, exts, stop=None):
                 yield p, st.st_size, st.st_mtime
 
 
+def _model_path(name):
+    """Mitgelieferter Modellordner (daten/modelle/<name>) oder Name für den Download."""
+    local = os.path.join(DATA_DIR, "modelle", name)
+    return local if os.path.isfile(os.path.join(local, "modules.json")) else name
+
+
 class Embedder:
     """CLIP: Bilder mit clip-ViT-B-32, Text (auch Deutsch) mit der multilingualen Variante."""
     def __init__(self):
@@ -48,8 +54,8 @@ class Embedder:
     def _load(self):
         if self._img is None:
             from sentence_transformers import SentenceTransformer
-            self._img = SentenceTransformer("clip-ViT-B-32")
-            self._txt = SentenceTransformer("clip-ViT-B-32-multilingual-v1")
+            self._img = SentenceTransformer(_model_path("clip-ViT-B-32"))
+            self._txt = SentenceTransformer(_model_path("clip-ViT-B-32-multilingual-v1"))
 
     def images(self, pil_images):
         self._load()
