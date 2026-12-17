@@ -1,0 +1,181 @@
+"""Bildsucher – lokale App. Start: python app.py  (öffnet den Browser auf 127.0.0.1)."""
+import os, sys, json, io, threading, secrets, webbrowser, string, hashlib
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+import core
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOKEN = secrets.token_urlsafe(16)
+EMB = core.Embedder()
+INDEX = None
+ROOTS = set()            # nur Ordner, die der Nutzer gewählt hat, sind lesbar
+JOBS = {}                # name -> dict (Status)
+STOPS = {}
+THUMB_DIR = os.path.join(os.path.dirname(core.DB_PATH), "thumbs")
+os.makedirs(THUMB_DIR, exist_ok=True)
+
+
+def index():
+    global INDEX
+    if INDEX is None:
+        INDEX = core.Index(EMB)
+    return INDEX
+
+
+def allowed(path):
+    p = os.path.abspath(path)
+    return any(os.path.commonpath([p, r]) == r for r in ROOTS if os.path.splitdrive(p)[0] == os.path.splitdrive(r)[0])
+
+
+def start_job(name, fn):
+    if JOBS.get(name, {}).get("running"):
+        return False
+    st = JOBS[name] = {"running": True, "error": None, "result": None}
+    STOPS[name] = stop = threading.Event()
+
+    def progress(**kw):
+        st.update(kw)
+
+    def run():
+        try:
+            st["result"] = fn(progress, stop)
+        except Exception as e:
+            st["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            st["running"] = False
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+
+def browse(path):
+    if not path:
+        if os.name == "nt":
+            ds = [f"{c}:\\" for c in string.ascii_uppercase if os.path.exists(f"{c}:\\")]
+            return {"path": "", "parent": None, "dirs": [{"name": d, "path": d} for d in ds]}
+        path = os.path.expanduser("~")
+        extra = [d for d in ("/media", "/mnt", "/Volumes", "/run/media") if os.path.isdir(d)]
+    else:
+        extra = []
+    path = os.path.abspath(path)
+    dirs = []
+    try:
+        for e in sorted(os.scandir(path), key=lambda e: e.name.lower()):
+            if e.is_dir(follow_symlinks=False) and not e.name.startswith("."):
+                dirs.append({"name": e.name, "path": e.path})
+    except OSError:
+        pass
+    parent = os.path.dirname(path)
+    return {"path": path, "parent": parent if parent != path else ("" if os.name == "nt" else None),
+            "dirs": [{"name": d, "path": d} for d in extra] + dirs}
+
+
+def thumb(path, size):
+    from PIL import Image
+    key = hashlib.md5(f"{path}|{os.path.getmtime(path)}|{size}".encode()).hexdigest()
+    cp = os.path.join(THUMB_DIR, key + ".jpg")
+    if not os.path.exists(cp):
+        im = Image.open(path)
+        im.draft("RGB", (size * 2, size * 2))
+        from PIL import ImageOps
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((size, size))
+        im.save(cp, "JPEG", quality=82)
+    with open(cp, "rb") as f:
+        return f.read()
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def send(self, code, body, ctype="application/json"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "max-age=3600" if ctype == "image/jpeg" else "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def authed(self, q):
+        return q.get("t", [""])[0] == TOKEN and self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost")
+
+    def do_GET(self):
+        u = urlparse(self.path); q = parse_qs(u.query)
+        if u.path == "/":
+            with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
+                return self.send(200, f.read().replace("__TOKEN__", TOKEN), "text/html; charset=utf-8")
+        if not self.authed(q):
+            return self.send(403, {"error": "forbidden"})
+        try:
+            if u.path == "/api/browse":
+                return self.send(200, browse(q.get("path", [""])[0]))
+            if u.path == "/api/status":
+                st = {k: v for k, v in JOBS.get(q["job"][0], {}).items() if k != "result"}
+                return self.send(200, st)
+            if u.path == "/api/result":
+                return self.send(200, JOBS.get(q["job"][0], {}).get("result") or [])
+            if u.path == "/thumb":
+                p = q["path"][0]
+                if not allowed(p):
+                    return self.send(403, {"error": "forbidden"})
+                return self.send(200, thumb(p, int(q.get("size", ["220"])[0])), "image/jpeg")
+        except Exception as e:
+            return self.send(500, {"error": str(e)})
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        u = urlparse(self.path); q = parse_qs(u.query)
+        if not self.authed(q):
+            return self.send(403, {"error": "forbidden"})
+        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        try:
+            if u.path == "/api/index":
+                root = os.path.abspath(data["root"])
+                if not os.path.isdir(root):
+                    return self.send(400, {"error": "Ordner nicht gefunden"})
+                ROOTS.add(root)
+                ok = start_job("index", lambda pr, stop: index().update(root, pr, stop))
+                return self.send(200, {"started": ok})
+            if u.path == "/api/search":
+                root = os.path.abspath(data["root"]); ROOTS.add(root)
+                res = index().search(root, data["query"], int(data.get("limit", 300)), float(data.get("min_score", 0.2)))
+                return self.send(200, {"results": res, "indexed": index().count(root)})
+            if u.path == "/api/videos":
+                root = os.path.abspath(data["root"])
+                if not os.path.isdir(root):
+                    return self.send(400, {"error": "Ordner nicht gefunden"})
+                ROOTS.add(root)
+                ok = start_job("videos", lambda pr, stop: core.find_videos(root, data.get("filter", ""), stop))
+                return self.send(200, {"started": ok})
+            if u.path == "/api/copy":
+                paths = [p for p in data["paths"] if allowed(p) and os.path.isfile(p)]
+                dest = os.path.abspath(data["dest"])
+                if dest in ROOTS:
+                    return self.send(400, {"error": "Zielordner darf nicht der durchsuchte Ordner selbst sein"})
+                ok = start_job("copy", lambda pr, stop: core.copy_files(paths, dest, pr, stop))
+                return self.send(200, {"started": ok, "count": len(paths)})
+            if u.path == "/api/stop":
+                if data["job"] in STOPS: STOPS[data["job"]].set()
+                return self.send(200, {})
+        except Exception as e:
+            return self.send(500, {"error": f"{type(e).__name__}: {e}"})
+        self.send(404, {"error": "not found"})
+
+
+def main():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    url = f"http://127.0.0.1:{srv.server_port}/"
+    print("Bildsucher läuft:", url, "(Strg+C zum Beenden)")
+    if "--no-browser" not in sys.argv:
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

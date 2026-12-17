@@ -1,0 +1,94 @@
+<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Bildsucher</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ac:#2563eb;--tx:#1f2937;--mu:#6b7280;--bd:#d9dde3}
+@media(prefers-color-scheme:dark){:root{--bg:#14161a;--card:#1e2128;--tx:#e5e7eb;--mu:#9ca3af;--bd:#343a44}}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{padding:12px 20px;background:var(--card);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:5}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+input[type=text]{padding:8px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--tx);min-width:240px;flex:1}
+button{padding:8px 14px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx);cursor:pointer}
+button.p{background:var(--ac);color:#fff;border-color:var(--ac)}button:disabled{opacity:.5;cursor:default}
+.tabs button{border-radius:6px 6px 0 0}.tabs button.on{background:var(--ac);color:#fff}
+main{padding:16px 20px}.mu{color:var(--mu);font-size:13px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.c{background:var(--card);border:2px solid var(--bd);border-radius:8px;overflow:hidden;cursor:pointer;position:relative}
+.c.sel{border-color:var(--ac)}.c img{width:100%;height:150px;object-fit:cover;display:block;background:#0002}
+.c .n{padding:4px 6px;font-size:12px;word-break:break-all;max-height:3.6em;overflow:hidden}
+.c .ck{position:absolute;top:6px;left:6px;width:20px;height:20px}
+.c .sc{position:absolute;top:6px;right:6px;background:#000a;color:#fff;font-size:11px;padding:1px 5px;border-radius:4px}
+table{width:100%;border-collapse:collapse;background:var(--card)}td,th{padding:6px 8px;border-bottom:1px solid var(--bd);text-align:left;word-break:break-all}
+.bar{height:8px;background:var(--bd);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ac)}
+dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx);width:min(560px,92vw)}
+#dl{max-height:300px;overflow:auto;border:1px solid var(--bd);border-radius:6px}#dl div{padding:6px 10px;cursor:pointer}#dl div:hover{background:var(--bg)}
+#big{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;z-index:20}#big img{max-width:95vw;max-height:95vh}
+</style></head><body>
+<header>
+ <div class="row tabs"><b style="font-size:18px">🔎 Bildsucher</b>
+  <button id="tI" class="on" onclick="tab('i')">Bilder</button><button id="tV" onclick="tab('v')">Videos</button></div>
+ <div class="row"><button onclick="pick('root')">📁 Ordner/Festplatte wählen</button><span id="root" class="mu">– noch keiner gewählt –</span></div>
+ <div id="pI"><div class="row"><input id="q" type="text" placeholder="z. B. rote Katze, Strand bei Sonnenuntergang, Auto …" onkeydown="if(event.key=='Enter')search()">
+  <button class="p" onclick="search()">Suchen</button>
+  <label class="mu">Genauigkeit <select id="ms"><option value="0.15">locker</option><option value="0.20" selected>normal</option><option value="0.25">streng</option></select></label></div>
+  <div id="ix" class="mu"></div><div class="bar" id="bar" style="display:none"><i id="bi" style="width:0"></i></div></div>
+ <div id="pV" style="display:none"><div class="row"><input id="vf" type="text" placeholder="optional: Teil des Dateinamens/Pfads filtern" onkeydown="if(event.key=='Enter')vids()">
+  <button class="p" onclick="vids()">Videos auflisten</button></div></div>
+ <div class="row"><button onclick="selAll(true)">Alle markieren</button><button onclick="selAll(false)">Keine</button>
+  <button class="p" id="cp" onclick="copy()" disabled>Markierte kopieren …</button><span id="cnt" class="mu"></span></div>
+</header>
+<main><div id="msg" class="mu"></div><div id="grid"></div><table id="tb" style="display:none"></table></main>
+<dialog id="dlg"><h3 style="margin-top:0">Ordner wählen</h3><div class="mu" id="dp"></div><div id="dl"></div>
+ <div class="row" style="justify-content:flex-end"><button onclick="dlg.close()">Abbrechen</button><button class="p" onclick="choose()">Diesen Ordner nehmen</button></div></dialog>
+<div id="big" onclick="this.style.display='none'"><img></div>
+<script>
+const T="__TOKEN__",$=id=>document.getElementById(id),dlg=$('dlg');
+let mode='i',root='',items=[],sel=new Set(),cur='',pickFor='',timer=null;
+const q=o=>Object.entries(o).map(([k,v])=>'&'+k+'='+encodeURIComponent(v)).join('');
+const get=(p,o={})=>fetch(p+'?t='+T+q(o)).then(r=>r.json());
+const post=(p,b)=>fetch(p+'?t='+T,{method:'POST',body:JSON.stringify(b)}).then(r=>r.json());
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const name=p=>p.split(/[\\/]/).pop();
+function tab(m){mode=m;$('pI').style.display=m=='i'?'':'none';$('pV').style.display=m=='v'?'':'none';
+ $('tI').className=m=='i'?'on':'';$('tV').className=m=='v'?'on':'';items=[];sel.clear();render();$('msg').textContent=''}
+async function pick(f){pickFor=f;await nav('');dlg.showModal()}
+async function nav(p){const d=await get('/api/browse',{path:p});cur=d.path;$('dp').textContent=cur||'Laufwerke';
+ let h='';if(d.parent!==null)h+=`<div data-p="${esc(d.parent)}">⬆ ..</div>`;
+ for(const x of d.dirs)h+=`<div data-p="${esc(x.path)}">📁 ${esc(x.name)}</div>`;
+ $('dl').innerHTML=h;$('dl').onclick=e=>{if(e.target.dataset.p!==undefined)nav(e.target.dataset.p)}}
+async function choose(){if(!cur)return;dlg.close();
+ if(pickFor=='root'){root=cur;$('root').textContent=root;if(mode=='i')startIndex()}
+ else doCopy(cur)}
+async function startIndex(){const r=await post('/api/index',{root});if(r.error){$('msg').textContent=r.error;return}poll('index')}
+function poll(job){$('bar').style.display='';clearInterval(timer);timer=setInterval(async()=>{
+ const s=await get('/api/status',{job});const pct=s.total?100*s.done/s.total:0;$('bi').style.width=pct+'%';
+ if(job=='index')$('ix').textContent=`${s.phase||''} ${s.total?s.done+' / '+s.total:''} ${s.found!=null?'(Bilder gefunden: '+s.found+')':''}`;
+ if(job=='videos')$('msg').textContent='Suche Videos …';
+ if(job=='copy')$('msg').textContent=`Kopiere … ${s.done||0} / ${s.total||0}`;
+ if(!s.running){clearInterval(timer);$('bar').style.display='none';
+  if(s.error){$('msg').textContent='Fehler: '+s.error;return}
+  if(job=='index')$('ix').textContent='Index bereit ✔ – jetzt suchen.';
+  if(job=='videos'){items=await get('/api/result',{job});sel.clear();$('msg').textContent=items.length+' Videos gefunden';render()}
+  if(job=='copy'){const e=s.errors||[];$('msg').textContent=`Fertig: ${s.copied||0} Dateien kopiert`+(e.length?`, ${e.length} Fehler: `+e[0]:'')}}},700)}
+async function search(){if(!root)return pick('root');const t=$('q').value.trim();if(!t)return;
+ $('msg').textContent='Suche …';const r=await post('/api/search',{root,query:t,min_score:+$('ms').value});
+ if(r.error){$('msg').textContent=r.error;return}
+ if(!r.indexed){$('msg').textContent='Noch kein Index – starte Analyse …';startIndex();return}
+ items=r.results;sel.clear();$('msg').textContent=items.length+' Treffer (von '+r.indexed+' analysierten Bildern)';render()}
+async function vids(){if(!root)return pick('root');const r=await post('/api/videos',{root,filter:$('vf').value});
+ if(r.error){$('msg').textContent=r.error;return}poll('videos')}
+function render(){const g=$('grid'),tb=$('tb');g.innerHTML='';tb.innerHTML='';
+ g.style.display=mode=='i'?'':'none';tb.style.display=mode=='v'&&items.length?'':'none';
+ items.forEach((it,i)=>{
+  if(mode=='i'){const d=document.createElement('div');d.className='c'+(sel.has(i)?' sel':'');
+   d.innerHTML=`<input type="checkbox" class="ck" ${sel.has(i)?'checked':''}><span class="sc">${Math.round(it.score*100)}</span><img loading="lazy" src="/thumb?t=${T}&path=${encodeURIComponent(it.path)}"><div class="n">${esc(name(it.path))}</div>`;
+   d.onclick=e=>{if(e.target.tagName=='IMG'&&e.detail==2){const b=$('big');b.querySelector('img').src='/thumb?t='+T+'&size=1200&path='+encodeURIComponent(it.path);b.style.display='flex';return}tog(i)};
+   d.title=it.path;g.appendChild(d)}
+  else{const r=tb.insertRow();r.innerHTML=`<td><input type="checkbox" ${sel.has(i)?'checked':''}></td><td>${esc(it.path)}</td><td>${(it.size/1048576).toFixed(1)} MB</td>`;r.onclick=()=>tog(i)}});
+ upd()}
+function tog(i){sel.has(i)?sel.delete(i):sel.add(i);render()}
+function selAll(on){sel=on?new Set(items.map((_,i)=>i)):new Set();render()}
+function upd(){$('cnt').textContent=sel.size+' von '+items.length+' markiert';$('cp').disabled=!sel.size}
+function copy(){pickFor='dest';nav('').then(()=>dlg.showModal())}
+async function doCopy(dest){const paths=[...sel].map(i=>items[i].path);
+ const r=await post('/api/copy',{paths,dest});if(r.error){$('msg').textContent=r.error;return}poll('copy')}
+</script></body></html>

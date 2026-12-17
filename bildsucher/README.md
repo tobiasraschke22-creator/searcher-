@@ -1,0 +1,18 @@
+# Bildsucher
+
+Durchsucht eine externe Festplatte nach **Bildinhalten** ("rote Katze") und listet **alle Videodateien** auf.
+Treffer einzeln oder alle markieren und in einen anderen Ordner **kopieren** (Originale bleiben unverändert).
+
+## Start
+- Windows: Doppelklick auf `Start.bat`  · Mac/Linux: `./start.sh`
+- Beim ersten Start werden die Pakete installiert und beim ersten Bild-Index die KI-Modelle (~600 MB) geladen (einmalig, Internet nötig). Danach läuft alles offline.
+- Voraussetzung: Python 3.9+.
+
+## Benutzung
+1. **Ordner/Festplatte wählen**. Reiter *Bilder*: Die Festplatte wird einmal analysiert (bei vielen Fotos Stunden; auf einer GPU viel schneller). Der Index wird in `~/.bildsucher` gespeichert, spätere Läufe analysieren nur Neues.
+2. Suchbegriff eingeben (Deutsch oder Englisch), Enter. Zahl im Bild = Ähnlichkeit. Doppelklick = große Ansicht.
+3. Markieren (Klick), *Alle markieren*, dann *Markierte kopieren …* und Zielordner wählen.
+4. Reiter *Videos*: *Videos auflisten* zeigt alle Videodateien (optional nach Dateiname filtern), markieren und kopieren wie oben. Der Inhalt der Videos wird nicht analysiert.
+
+Hinweis: Die Suche ist ein Ähnlichkeitsmodell (CLIP), kein Garant – "Genauigkeit" regelt, wie streng gefiltert wird.
+Tests: `python test_app.py`.
