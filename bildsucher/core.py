@@ -285,6 +285,7 @@ class Index:
             self.db.execute("CREATE TABLE IF NOT EXISTS face2(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
             self.db.execute("CREATE TABLE IF NOT EXISTS meta2(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
             self.db.execute("CREATE TABLE IF NOT EXISTS person_names(name TEXT, path TEXT, idx INT, PRIMARY KEY(path, idx))")
+            self.db.execute("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT)")
             # alte Tabellen (ohne GPS bzw. ohne Gesichtsposition) werden nicht mehr gebraucht
             for old in ("meta", "face"):
                 self.db.execute(f"DROP TABLE IF EXISTS {old}")
@@ -314,6 +315,49 @@ class Index:
         finally:
             done_ev.set()
 
+    # ---------- Einstellungen und Laufwerkswechsel (portable Nutzung auf externer Festplatte) ----------
+    def get_setting(self, k, default=None):
+        with self.lock:
+            r = self.db.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
+        return json.loads(r[0]) if r else default
+
+    def set_setting(self, k, v):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, json.dumps(v, ensure_ascii=False)))
+            self.db.commit()
+
+    def prefs(self):
+        """Einstellungen der Oberfläche (Ordnerauswahl, gespeicherte Suchen, Zoom …)."""
+        with self.lock:
+            rows = self.db.execute("SELECT k,v FROM settings WHERE k LIKE 'ui:%'").fetchall()
+        return {k[3:]: json.loads(v) for k, v in rows}
+
+    def relocate(self, old, new):
+        """Alle gespeicherten Pfade mit Präfix old (z. B. 'E:\\') auf new ('F:\\') umschreiben.
+        Wird gebraucht, wenn die externe Festplatte an einem anderen PC einen anderen Laufwerksbuchstaben hat."""
+        n = len(old)
+        total = 0
+        with self.lock:
+            for table in ("img", "face2", "meta2", "person_names"):
+                c = self.db.execute(f"UPDATE OR REPLACE {table} SET path = ? || substr(path, ?) "
+                                    f"WHERE upper(substr(path, 1, ?)) = upper(?)", (new, n + 1, n, old))
+                total += c.rowcount
+            rows = self.db.execute("SELECT k,v FROM settings WHERE k LIKE 'ui:%'").fetchall()
+
+            def fix(x):
+                if isinstance(x, str):
+                    return new + x[n:] if x[:n].upper() == old.upper() else x
+                if isinstance(x, list):
+                    return [fix(y) for y in x]
+                if isinstance(x, dict):
+                    return {k: fix(y) for k, y in x.items()}
+                return x
+            for k, v in rows:
+                self.db.execute("UPDATE settings SET v=? WHERE k=?", (json.dumps(fix(json.loads(v)), ensure_ascii=False), k))
+            self.db.commit()
+        log.info("Laufwerkswechsel %s -> %s: %d Index-Einträge angepasst", old, new, total)
+        return total
+
     def _sync(self, root, table, progress, stop, label, load, encode, before=None, B=32):
         """Gemeinsamer Ablauf für Bild- und Gesichtsindex: nur neue/geänderte Dateien werden bearbeitet."""
         progress(phase="Suche Bilder auf dem Laufwerk …", done=0, total=0, unit="", rate=0)
@@ -327,7 +371,10 @@ class Index:
                                      (_roots_json(root),))}
         todo = [f for f in files if known.get(f[0]) != (f[1], f[2])]
         present = {f[0] for f in files}
-        gone = [p for p in known if p not in present]
+        # Nur in Ordnern aufräumen, die noch erreichbar sind: wird die Festplatte während der Suche
+        # abgezogen, darf der Index nicht gelöscht werden.
+        alive = tuple(r for r in _roots(root) if os.path.isdir(r))
+        gone = [p for p in known if p not in present and p.startswith(alive)] if alive else []
         if gone:
             with self.lock:
                 self.db.executemany(f"DELETE FROM {table} WHERE path=?", [(p,) for p in gone])

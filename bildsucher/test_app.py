@@ -406,3 +406,51 @@ tg = {t["key"]: [os.path.basename(p) for p in t["paths"]] for t in idx5.tags(tmp
 assert tg.get("katze") == ["rot.jpg"] or sorted(tg.get("katze", [])) == ["a.heic", "rot.jpg"], tg
 idx5.db.close(); shutil.rmtree(tmp5, ignore_errors=True)
 print("HEIC- UND KATEGORIE-TESTS OK")
+
+# ---------- Portable Festplatte: Einstellungen, Laufwerkswechsel, Schutz bei abgezogener Platte ----------
+import autostart
+tmp5 = tempfile.mkdtemp(); d5 = os.path.join(tmp5, "platte"); os.makedirs(d5)
+Image.new("RGB", (30, 30), (255, 0, 0)).save(os.path.join(d5, "a.jpg"))
+Image.new("RGB", (30, 30), (0, 0, 255)).save(os.path.join(d5, "b.jpg"))
+i5 = core.Index(Fake(), os.path.join(tmp5, "i.db")); ev5 = threading.Event()
+i5.update(d5, lambda **k: None, ev5); assert i5.count(d5) == 2
+# Platte weg (Ordner fehlt): Index bleibt erhalten
+os.rename(d5, d5 + "_weg")
+i5._sync(d5, "img", lambda **k: None, ev5, "x", lambda p: None, lambda ims: [])
+with i5.lock: assert i5.db.execute("SELECT COUNT(*) FROM img").fetchone()[0] == 2
+os.rename(d5 + "_weg", d5)
+# Einstellungen
+i5.set_setting("ui:bs_roots", ["E:\\Fotos", "D:\\Anderes"]); i5.set_setting("ui:bs_saved", [{"name": "x", "root": ["e:\\Fotos\\2020"]}])
+i5.set_setting("home_drive", "E:")
+assert i5.prefs()["bs_roots"] == ["E:\\Fotos", "D:\\Anderes"] and i5.get_setting("home_drive") == "E:"
+# Laufwerkswechsel E: -> F: (nur Pfade auf E:, Groß/Klein egal; vorhandene F:-Einträge werden ersetzt)
+with i5.lock:
+    i5.db.executemany("INSERT INTO img VALUES(?,?,?,?)", [("E:\\Fotos\\k.jpg", 1, 1.0, b"1"), ("e:\\Fotos\\l.jpg", 1, 1.0, b"2"),
+                                                          ("D:\\Anderes\\m.jpg", 1, 1.0, b"3"), ("F:\\Fotos\\k.jpg", 1, 1.0, b"alt")])
+    i5.db.execute("INSERT INTO person_names VALUES('Anna','E:\\Fotos\\k.jpg',0)"); i5.db.commit()
+i5.relocate("E:\\", "F:\\")
+with i5.lock:
+    got = {p: v for p, v in i5.db.execute("SELECT path, v FROM img").fetchall() if not p.startswith(d5)}
+    names = i5.db.execute("SELECT path FROM person_names").fetchall()
+assert got == {"F:\\Fotos\\k.jpg": b"1", "F:\\Fotos\\l.jpg": b"2", "D:\\Anderes\\m.jpg": b"3"}, got
+assert names == [("F:\\Fotos\\k.jpg",)]
+assert i5.prefs()["bs_roots"] == ["F:\\Fotos", "D:\\Anderes"] and i5.prefs()["bs_saved"][0]["root"] == ["F:\\Fotos\\2020"]
+# check_drive über app (Laufwerk simuliert)
+old_idx, old_hd = app.INDEX, autostart.home_drive
+app.INDEX = i5; autostart.home_drive = lambda: "G:"
+i5.set_setting("home_drive", "F:"); app.check_drive()
+assert app.DRIVE_MOVED["from"] == "F:" and app.DRIVE_MOVED["to"] == "G:" and i5.get_setting("home_drive") == "G:"
+assert i5.prefs()["bs_roots"][0] == "G:\\Fotos"
+# Seite enthält die Einstellungen; /api/prefs speichert
+srv5 = ThreadingHTTPServer(("127.0.0.1", 0), app.H); threading.Thread(target=srv5.serve_forever, daemon=True).start()
+b5 = f"http://127.0.0.1:{srv5.server_port}"
+html = urllib.request.urlopen(b5 + "/").read().decode()
+boot = json.loads(html.split('id="boot">', 1)[1].split("</script>", 1)[0])
+assert boot["prefs"]["bs_roots"][0] == "G:\\Fotos" and boot["moved"]["to"] == "G:", boot
+rq = urllib.request.Request(b5 + "/api/prefs?t=" + app.TOKEN, data=json.dumps({"k": "bs_zoom", "v": 222}).encode())
+urllib.request.urlopen(rq).read(); assert i5.prefs()["bs_zoom"] == 222
+st = json.loads(urllib.request.urlopen(b5 + "/api/autostart?t=" + app.TOKEN).read())
+assert st["on"] is False
+srv5.shutdown(); app.INDEX, autostart.home_drive = old_idx, old_hd; app.DRIVE_MOVED.clear()
+i5.db.close(); shutil.rmtree(tmp5, ignore_errors=True)
+print("PORTABEL-TESTS OK")

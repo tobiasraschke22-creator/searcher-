@@ -19,7 +19,7 @@ for pkg in ["torch", "transformers", "tokenizers", "tqdm", "regex", "requests", 
         datas += copy_metadata(pkg)
     except Exception:
         pass
-a = Analysis(["app.py"], datas=datas, binaries=binaries, hiddenimports=hidden + ["meta", "send2trash"],
+a = Analysis(["app.py"], datas=datas, binaries=binaries, hiddenimports=hidden + ["meta", "autostart", "send2trash"],
              excludes=["tkinter", "matplotlib", "IPython", "pytest", "tensorboard", "torchvision", "torchaudio"])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Bildsucher", console=True, icon=None)

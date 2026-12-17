@@ -29,6 +29,7 @@ aside{background:var(--side);backdrop-filter:saturate(180%) blur(24px);-webkit-b
 .nav .cnt{margin-left:auto;color:var(--mu);font-size:11px}
 .nav.folder .ic{color:#5ac8fa}.nav .x{margin-left:auto;opacity:0;border:0;background:none;color:var(--mu);cursor:pointer;font-size:14px}.nav:hover .x{opacity:1}
 .nav .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-foot{padding:6px 10px 10px;border-top:1px solid var(--line)}
 .side-empty{color:var(--mu2);padding:4px 8px;font-size:12px}
 main{display:flex;flex-direction:column;min-width:0;background:var(--panel);position:relative}
 /* Toolbar */
@@ -155,6 +156,7 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
   <div class="sec">Gespeicherte Suchen <button title="Aktuelle Ansicht speichern" onclick="saveSearch()">＋</button></div>
   <div id="savedlist"></div>
  </div>
+ <div class="side-foot"><div class="nav" onclick="openSettings()"><span class="ic">⚙︎</span><span class="lbl">Einstellungen</span><span class="cnt" id="drv"></span></div></div>
 </aside>
 <main>
  <div class="toolbar" id="tb"></div>
@@ -199,6 +201,14 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
  <div style="position:relative;display:inline-block"><img id="rimg" alt="" draggable="false"><div id="rbox"></div></div></div>
  <div class="dlg-f"><button class="btn" onclick="rdlg.close()">Abbrechen</button><button class="btn p" onclick="refSearch()">Ähnliche suchen</button></div></dialog>
 
+<!-- Einstellungen -->
+<dialog id="sdlg"><div class="dlg-h">Einstellungen</div><div class="dlg-b" style="width:min(560px,90vw)">
+ <div class="opt" style="margin-top:0"><span>Programm</span><span id="sloc" class="hint" style="margin:0;word-break:break-all"></span></div>
+ <div class="hint">Index, KI-Modelle, Ordnerauswahl und gespeicherte Suchen liegen im Ordner <b>daten</b> neben der exe. Liegt Bildsucher auf der externen Festplatte, läuft es an jedem Windows-PC ohne Installation – auch wenn die Festplatte dort einen anderen Laufwerksbuchstaben bekommt.</div>
+ <div class="opt"><span>Beim Einstecken</span><label class="chk"><input type="checkbox" id="sauto" onchange="setAuto(this.checked)"><span>Bildsucher automatisch starten, wenn diese Festplatte an <b>diesem PC</b> eingesteckt wird</span></label></div>
+ <div class="hint" id="snote"></div></div>
+ <div class="dlg-f"><button class="btn p" onclick="sdlg.close()">Fertig</button></div></dialog>
+
 <div id="ctx"></div>
 <div id="show"><img id="s0"><img id="s1"><div class="cap" id="scap"></div><div class="ctl"><button onclick="showStep(-1)">‹</button><button id="splay" onclick="showToggle()">❚❚</button><button onclick="showStep(1)">›</button>
  <select id="sspd" onchange="showTimer()" style="height:30px;border-radius:8px;border:0;background:rgba(255,255,255,.14);color:#fff"><option value="3">3 s</option><option value="5" selected>5 s</option><option value="8">8 s</option></select>
@@ -209,10 +219,14 @@ label.chk{display:flex;gap:7px;align-items:center;cursor:pointer}label.chk input
  <button class="btn p" onclick="copyLog()">Alles kopieren</button><button class="btn" onclick="toggleLog()">Schließen</button></div><pre id="logt"></pre></div>
 <div class="toast" id="toast"></div>
 
+<script type="application/json" id="boot">__BOOT__</script>
 <script src="/static/leaflet/leaflet.js"></script>
 <script>
-const T="__TOKEN__",$=id=>document.getElementById(id),dlg=$('dlg'),cdlg=$('cdlg'),rdlg=$('rdlg');
-const LS=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},SS=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+const T="__TOKEN__",$=id=>document.getElementById(id),dlg=$('dlg'),cdlg=$('cdlg'),rdlg=$('rdlg'),sdlg=$('sdlg');
+// Einstellungen liegen im Index auf der Festplatte (nicht im Browser): so wandern sie mit der Festplatte von PC zu PC
+const BOOT=(()=>{try{return JSON.parse(document.getElementById('boot').textContent)}catch(e){return {prefs:{},moved:{}}}})(),PREFS=BOOT.prefs||{};
+const LS=(k,d)=>{if(k in PREFS)return PREFS[k]??d;try{const v=JSON.parse(localStorage.getItem(k));if(v!=null){SS(k,v);return v}}catch(e){}return d},
+ SS=(k,v)=>{PREFS[k]=v;fetch('/api/prefs?t='+T,{method:'POST',body:JSON.stringify({k,v})}).catch(()=>{})};
 let view='search',root=LS('bs_roots',[]),raw=[],items=[],sel=new Set(),shown=300,cur='',pickFor='',timer=null,curJob=null,lastQuery='',
  ref={},rect=null,drag=null,lastRef=null,refMode='objekt',map=null,mapLayer=null,persons=[],personSel=null,cats=[],catSel=null,showList=[],showI=0,showT=null,showPlay=true,showFront=0,dupMode='exact',copyMove=false,copyDest='',lbIdx=-1,sizeT=+LS('bs_zoom',180);
 const qs=o=>Object.entries(o).map(([k,v])=>'&'+k+'='+encodeURIComponent(v)).join('');
@@ -521,5 +535,17 @@ window.addEventListener('error',e=>post('/api/log_client',{msg:e.message+' @ '+e
 window.addEventListener('unhandledrejection',e=>post('/api/log_client',{msg:'Promise: '+(e.reason&&e.reason.stack||e.reason)}).catch(()=>{}));
 
 /* ---------- Start ---------- */
-setZoom(sizeT);$('zoom').value=sizeT;drawRoots();drawSaved();go('search');pullLog();setInterval(pullLog,1500);
+// ---------- Einstellungen: portable Festplatte, Autostart beim Einstecken ----------
+async function openSettings(){sdlg.showModal();$('sloc').textContent='…';$('snote').textContent='';
+ const a=await get('/api/autostart');const cb=$('sauto');
+ $('sloc').textContent=a.supported?a.exe+(a.on_system_drive?'':' (Laufwerk '+a.drive+')'):(a.reason||'');
+ cb.disabled=!a.supported;cb.checked=!!a.on;
+ $('snote').textContent=!a.supported?'':a.on_system_drive?'Hinweis: Bildsucher liegt gerade auf '+a.drive+' (Systemlaufwerk dieses PCs). Für den Autostart beim Einstecken den Bildsucher-Ordner auf die externe Festplatte legen und von dort starten.'
+  :'Windows startet Programme von USB-Festplatten nicht von selbst. Beim Einschalten wird auf diesem PC ein kleiner Laufwerks-Wächter eingerichtet (ohne Administratorrechte, startet mit Windows). An jedem weiteren PC einmal einschalten. Auf Firmen-PCs kann die IT so etwas sperren.'}
+async function setAuto(on){const cb=$('sauto');cb.disabled=true;
+ try{const r=await post('/api/autostart',{on});if(r.error)throw new Error(r.error);cb.checked=!!r.on;toast(r.on?'Autostart eingerichtet – ab jetzt startet Bildsucher beim Einstecken':'Autostart ausgeschaltet')}
+ catch(e){cb.checked=!on;toast('Ging nicht: '+e.message,5000)}finally{cb.disabled=false}}
+function showDrive(){get('/api/autostart').then(a=>{if(a.supported)$('drv').textContent=a.drive}).catch(()=>{});
+ const m=BOOT.moved||{};if(m.from)setTimeout(()=>toast('Festplatte ist an diesem PC Laufwerk '+m.to+' (vorher '+m.from+') – Index und Ordner wurden angepasst.',7000),600)}
+setZoom(sizeT);$('zoom').value=sizeT;drawRoots();drawSaved();go('search');showDrive();pullLog();setInterval(pullLog,1500);
 </script></body></html>

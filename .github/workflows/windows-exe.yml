@@ -29,6 +29,41 @@ jobs:
           if ((Get-Item gesichtsmodelle\sface.onnx).Length -lt 1000000) { throw "SFace-Modell unvollständig" }
       - name: Tests
         run: python test_app.py
+      - name: Test Laufwerks-Wächter (Autostart beim Einstecken)
+        timeout-minutes: 8
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:APPDATA = "$env:RUNNER_TEMP\appdata"
+          $platte = "$env:RUNNER_TEMP\platte"
+          New-Item -ItemType Directory -Force "$platte\Bildsucher" | Out-Null
+          Copy-Item "$env:SystemRoot\System32\cmd.exe" "$platte\Bildsucher\Bildsucher.exe"
+          python -c "import autostart; autostart.home_drive=lambda: 'X:'; r=autostart.enable(rel=r'\Bildsucher\Bildsucher.exe'); print(r); assert r['on']"
+          if ($LASTEXITCODE) { throw "Einschalten fehlgeschlagen" }
+          $s = "$env:APPDATA\Bildsucher\laufwerk-waechter.ps1"
+          $err = $null; [System.Management.Automation.Language.Parser]::ParseFile($s, [ref]$null, [ref]$err) | Out-Null
+          if ($err) { throw "Syntaxfehler im Wächter: $err" }
+          $run = (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).'Bildsucher Laufwerks-Waechter'
+          if (-not $run) { throw "Run-Eintrag fehlt" }; "Run-Eintrag: $run"
+          Start-Sleep 8
+          $w = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*laufwerk-waechter*' })
+          if ($w.Count -ne 1) { throw "Wächter läuft nicht genau einmal: $($w.Count)" }
+          # zweiter Start beendet sich sofort (läuft schon)
+          powershell -NoProfile -ExecutionPolicy Bypass -File $s
+          # Einstecken simulieren: Wächter-Funktion mit dem Testordner als "Laufwerk"
+          powershell -NoProfile -ExecutionPolicy Bypass -File $s -Test $platte
+          Start-Sleep 3
+          $p = Get-Process -Name Bildsucher -ErrorAction SilentlyContinue
+          if (-not $p) { throw "Bildsucher.exe wurde nicht gestartet" }
+          "gestartet: $($p.Path)"; $p | Stop-Process -Force
+          python -c "import autostart; autostart.home_drive=lambda: 'X:'; r=autostart.disable(rel=r'\Bildsucher\Bildsucher.exe'); print(r); assert not r['on']"
+          if ($LASTEXITCODE) { throw "Ausschalten fehlgeschlagen" }
+          if (Test-Path $s) { throw "Skript nicht entfernt" }
+          if ((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).'Bildsucher Laufwerks-Waechter') { throw "Run-Eintrag nicht entfernt" }
+          Start-Sleep 70
+          $w = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*laufwerk-waechter*' })
+          if ($w.Count) { throw "Wächter beendet sich nicht" }
+          "Laufwerks-Wächter OK"
       - name: Versionsnummer
         shell: pwsh
         run: '"Build ${{ github.run_number }} ($("${{ github.sha }}".Substring(0,7)), $(Get-Date -Format yyyy-MM-dd))" | Out-File -Encoding utf8 version.txt'

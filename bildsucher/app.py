@@ -3,7 +3,7 @@ import os, sys, json, io, threading, secrets, webbrowser, string, hashlib, base6
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
 import logging, logging.handlers, collections, platform, traceback, time
-import core, meta as metamod
+import core, meta as metamod, autostart
 
 # ---------- Protokoll (Konsole in der App + Datei daten/bildsucher.log) ----------
 LOG_LINES = collections.deque(maxlen=5000)   # (nr, level, text)
@@ -83,6 +83,38 @@ def index():
     if INDEX is None:
         INDEX = core.Index(EMB)
     return INDEX
+
+
+DRIVE_MOVED = {}            # {"from": "E:", "to": "F:"}, wenn die Festplatte jetzt einen anderen Buchstaben hat
+
+
+def check_drive():
+    """Portable Nutzung: Hat die Festplatte an diesem PC einen anderen Laufwerksbuchstaben als beim letzten
+    Mal, werden Index, Ordnerauswahl und gespeicherte Suchen auf den neuen Buchstaben umgeschrieben."""
+    new = autostart.home_drive()
+    if not new:
+        return
+    try:
+        old = index().get_setting("home_drive")
+        if old and old.upper() != new:
+            n = index().relocate(old.upper() + "\\", new + "\\")
+            DRIVE_MOVED.update({"from": old.upper(), "to": new, "entries": n})
+            log.info("Festplatte hat jetzt Laufwerk %s (vorher %s) – %d Einträge angepasst", new, old, n)
+        index().set_setting("home_drive", new)
+    except Exception as e:
+        log.exception("Laufwerksprüfung fehlgeschlagen: %s", e)
+
+
+def page():
+    with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    try:
+        prefs = index().prefs()
+    except Exception as e:
+        log.warning("Einstellungen nicht lesbar: %s", e)
+        prefs = {}
+    boot = json.dumps({"prefs": prefs, "moved": DRIVE_MOVED}, ensure_ascii=False).replace("</", "<\\/")
+    return html.replace("__TOKEN__", TOKEN).replace("__BOOT__", boot)
 
 
 def allowed(path):
@@ -325,8 +357,7 @@ class H(BaseHTTPRequestHandler):
         LAST_SEEN[0] = time.time()
         u = urlparse(self.path); q = parse_qs(u.query)
         if u.path == "/":
-            with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
-                return self.send(200, f.read().replace("__TOKEN__", TOKEN), "text/html; charset=utf-8")
+            return self.send(200, page(), "text/html; charset=utf-8")
         if u.path.startswith("/static/"):
             f = static_file(u.path[len("/static/"):])
             return self.send(200, f[0], f[1]) if f else self.send(404, {"error": "not found"})
@@ -340,6 +371,8 @@ class H(BaseHTTPRequestHandler):
                 with LOG_LOCK:
                     lines = [l for l in LOG_LINES if l[0] > since]
                 return self.send(200, {"lines": lines, "last": LOG_NR[0]})
+            if u.path == "/api/autostart":
+                return self.send(200, autostart.status())
             if u.path == "/api/sysinfo":
                 return self.send(200, {"lines": sysinfo()})
             if u.path == "/api/status":
@@ -384,6 +417,17 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/log_client":   # Fehler aus der Oberfläche (JavaScript)
                 log.error("Oberfläche: %s", str(data.get("msg", ""))[:2000])
                 return self.send(200, {})
+            if u.path == "/api/prefs":
+                k = str(data.get("k", ""))
+                if not k or len(k) > 64:
+                    raise UserError("ungültige Einstellung")
+                index().set_setting("ui:" + k, data.get("v"))
+                return self.send(200, {})
+            if u.path == "/api/autostart":
+                st = autostart.status()
+                if not st["supported"]:
+                    raise UserError(st.get("reason", "nicht verfügbar"))
+                return self.send(200, autostart.enable() if data.get("on") else autostart.disable())
             if u.path == "/api/index":
                 root = take_roots(data)
                 ok = start_job("index", lambda pr, stop: index().update(root, pr, stop))
@@ -559,6 +603,7 @@ def main():
     _setup_logging()
     for l in sysinfo():
         log.info(l)
+    check_drive()
     port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     url = f"http://127.0.0.1:{srv.server_port}/"

@@ -5,10 +5,12 @@ Treffer einzeln oder alle markieren und in einen anderen Ordner **kopieren** (Or
 
 ## Windows ohne Installation (empfohlen)
 1. Auf GitHub unter **Releases** die neueste `Bildsucher-Windows.zip` herunterladen.
-2. Entpacken (Desktop, USB-Stick oder direkt auf die externe Festplatte).
-3. Im Ordner `Bildsucher` Doppelklick auf **Bildsucher.exe**: Ein schwarzes Fenster öffnet sich, dazu der Browser mit der App. Zum Beenden das schwarze Fenster schließen.
-- Python wird nicht benötigt. Alles (Index, KI-Modelle ~1 GB) liegt im Unterordner `daten` neben der exe. Zum Entfernen den Ordner löschen.
-- Beim ersten Bild-Scan einmalig Internet nötig (Modell-Download).
+2. Am besten **direkt auf die externe Festplatte** entpacken (z. B. `E:\Bildsucher`).
+3. Im Ordner `Bildsucher` Doppelklick auf **Bildsucher.exe**.
+- Python wird nicht benötigt, Internet auch nicht (KI-Modelle sind dabei). Alles (Index, Modelle, Ordnerauswahl, gespeicherte Suchen) liegt im Unterordner `daten` neben der exe. Zum Entfernen den Ordner löschen.
+- **An jedem Windows-PC nutzbar:** Festplatte einstecken, `Bildsucher.exe` starten, fertig. Bekommt die Festplatte dort einen anderen Laufwerksbuchstaben (F: statt E:), passt das Programm Index und Ordner automatisch an – nichts muss neu analysiert werden.
+- **Automatisch starten beim Einstecken:** ⚙︎ Einstellungen → Häkchen setzen. Gilt pro PC (einmal je PC einschalten). Windows startet Programme von USB-Laufwerken nicht von selbst, deshalb wird ein kleiner Laufwerks-Wächter eingerichtet (ohne Administratorrechte, `%APPDATA%\Bildsucher`). Abschalten entfernt ihn wieder. Auf Firmen-PCs kann die IT das sperren.
+- **Update auf eine neue Version:** neue ZIP entpacken und die Datei `daten\index.db` aus dem alten Ordner in den neuen `daten`-Ordner kopieren (vorher das alte Programm schließen).
 - Windows SmartScreen kann warnen („unbekannter Herausgeber“): *Weitere Informationen → Trotzdem ausführen*.
 
 ## Start mit Python (Alternative)
