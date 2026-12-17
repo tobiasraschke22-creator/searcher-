@@ -29,7 +29,7 @@ dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);colo
  <div class="row"><button onclick="pick('root')">📁 Ordner/Festplatte wählen</button><span id="root" class="mu">– noch keiner gewählt –</span></div>
  <div id="pI"><div class="row"><input id="q" type="text" placeholder="z. B. rote Katze, Strand bei Sonnenuntergang, Auto …" onkeydown="if(event.key=='Enter')search()">
   <button class="p" onclick="search()">Suchen</button>
-  <label class="mu">Genauigkeit <select id="ms"><option value="0.15">locker</option><option value="0.20" selected>normal</option><option value="0.25">streng</option></select></label></div>
+  <label class="mu">Genauigkeit <select id="ms"><option value="0">alle (sortiert)</option><option value="0.18" selected>locker</option><option value="0.21">normal</option><option value="0.24">streng</option></select></label></div>
   <div id="ix" class="mu"></div><div class="bar" id="bar" style="display:none"><i id="bi" style="width:0"></i></div></div>
  <div id="pV" style="display:none"><div class="row"><input id="vf" type="text" placeholder="optional: Teil des Dateinamens/Pfads filtern" onkeydown="if(event.key=='Enter')vids()">
   <button class="p" onclick="vids()">Videos auflisten</button></div></div>

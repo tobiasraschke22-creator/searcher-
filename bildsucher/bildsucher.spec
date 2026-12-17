@@ -1,0 +1,19 @@
+# PyInstaller-Bauplan: erzeugt dist/Bildsucher/ (portabler Ordner, keine Installation nötig)
+from PyInstaller.utils.hooks import collect_all, copy_metadata
+datas, binaries, hidden = [("index.html", ".")], [], []
+for pkg in ["sentence_transformers", "transformers", "tokenizers", "safetensors", "huggingface_hub", "pillow_heif", "kernels"]:
+    try:
+        d, b, h = collect_all(pkg); datas += d; binaries += b; hidden += h
+    except Exception:
+        pass
+for pkg in ["torch", "transformers", "tokenizers", "tqdm", "regex", "requests", "packaging", "filelock",
+            "numpy", "huggingface_hub", "safetensors", "pyyaml", "sentence_transformers", "scipy", "scikit-learn"]:
+    try:
+        datas += copy_metadata(pkg)
+    except Exception:
+        pass
+a = Analysis(["app.py"], datas=datas, binaries=binaries, hiddenimports=hidden,
+             excludes=["tkinter", "matplotlib", "IPython", "pytest", "tensorboard", "torchvision", "torchaudio"])
+pyz = PYZ(a.pure)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Bildsucher", console=True, icon=None)
+coll = COLLECT(exe, a.binaries, a.datas, name="Bildsucher")

@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import core
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 TOKEN = secrets.token_urlsafe(16)
 EMB = core.Embedder()
 INDEX = None
@@ -166,9 +166,11 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
+    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     url = f"http://127.0.0.1:{srv.server_port}/"
-    print("Bildsucher läuft:", url, "(Strg+C zum Beenden)")
+    print("Bildsucher läuft:", url, flush=True)
+    print("Dieses Fenster offen lassen. Zum Beenden einfach schließen.", flush=True)
     if "--no-browser" not in sys.argv:
         webbrowser.open(url)
     try:

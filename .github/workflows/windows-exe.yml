@@ -1,0 +1,49 @@
+# Baut die portable Windows-Version (ZIP zum Entpacken, keine Installation) und
+# stellt sie unter "Releases" zum Download bereit.
+name: Windows-exe bauen
+on:
+  push:
+    paths: ["bildsucher/**", ".github/workflows/windows-exe.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: bildsucher } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Pakete installieren (Torch nur CPU = kleiner)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt pyinstaller
+      - name: Tests
+        run: python test_app.py
+      - name: exe bauen
+        run: pyinstaller --noconfirm bildsucher.spec
+      - name: Selbsttest der exe (startet und liefert die Oberfläche)
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\Bildsucher\Bildsucher.exe -ArgumentList "--no-browser","--port","8765" -PassThru
+          Start-Sleep 15
+          $r = Invoke-WebRequest http://127.0.0.1:8765/ -UseBasicParsing
+          Stop-Process $p
+          if ($r.Content -notmatch "Bildsucher") { exit 1 }
+      - name: ZIP erstellen
+        shell: pwsh
+        run: |
+          Copy-Item README.md dist\Bildsucher\LIESMICH.md
+          Compress-Archive dist\Bildsucher Bildsucher-Windows.zip
+      - name: Als Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-v${{ github.run_number }}
+          name: Bildsucher für Windows (Build ${{ github.run_number }})
+          files: bildsucher/Bildsucher-Windows.zip
+          body: |
+            Portable Version – keine Installation nötig.
+            1. ZIP herunterladen und entpacken (z. B. auf den Desktop oder einen USB-Stick)
+            2. Im Ordner "Bildsucher" Doppelklick auf Bildsucher.exe
+            Beim ersten Bild-Scan werden die KI-Modelle (~600 MB) einmalig in den Unterordner "daten" geladen.

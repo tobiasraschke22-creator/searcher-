@@ -9,7 +9,14 @@ VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".
              ".rmvb", ".f4v", ".mxf", ".qt"}
 SKIP_DIRS = {"$recycle.bin", "system volume information", ".trashes", ".spotlight-v100",
              ".fseventsd", ".trash", "lost+found", "__macosx"}
-DB_PATH = os.path.join(os.path.expanduser("~"), ".bildsucher", "index.db")
+import sys
+if getattr(sys, "frozen", False):
+    # Portable .exe: alles (Index, Vorschaubilder, KI-Modelle) im Ordner "daten" neben der exe
+    DATA_DIR = os.path.join(os.path.dirname(sys.executable), "daten")
+    os.environ.setdefault("HF_HOME", os.path.join(DATA_DIR, "modelle"))
+else:
+    DATA_DIR = os.path.join(os.path.expanduser("~"), ".bildsucher")
+DB_PATH = os.path.join(DATA_DIR, "index.db")
 
 
 def walk_files(root, exts, stop=None):

@@ -3,7 +3,15 @@
 Durchsucht eine externe Festplatte nach **Bildinhalten** ("rote Katze") und listet **alle Videodateien** auf.
 Treffer einzeln oder alle markieren und in einen anderen Ordner **kopieren** (Originale bleiben unverändert).
 
-## Start
+## Windows ohne Installation (empfohlen)
+1. Auf GitHub unter **Releases** die neueste `Bildsucher-Windows.zip` herunterladen.
+2. Entpacken (Desktop, USB-Stick oder direkt auf die externe Festplatte).
+3. Im Ordner `Bildsucher` Doppelklick auf **Bildsucher.exe**: Ein schwarzes Fenster öffnet sich, dazu der Browser mit der App. Zum Beenden das schwarze Fenster schließen.
+- Python wird nicht benötigt. Alles (Index, KI-Modelle ~1 GB) liegt im Unterordner `daten` neben der exe. Zum Entfernen den Ordner löschen.
+- Beim ersten Bild-Scan einmalig Internet nötig (Modell-Download).
+- Windows SmartScreen kann warnen („unbekannter Herausgeber“): *Weitere Informationen → Trotzdem ausführen*.
+
+## Start mit Python (Alternative)
 - Windows: Doppelklick auf `Start.bat`  · Mac/Linux: `./start.sh`
 - Beim ersten Start werden die Pakete installiert und beim ersten Bild-Index die KI-Modelle (~600 MB) geladen (einmalig, Internet nötig). Danach läuft alles offline.
 - Voraussetzung: Python 3.9+.
