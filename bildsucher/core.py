@@ -73,6 +73,103 @@ def load_for_embedding(path):
         return None
 
 
+FACE_MODELS = {
+    "yunet.onnx": "face_detection_yunet/face_detection_yunet_2023mar.onnx",
+    "sface.onnx": "face_recognition_sface/face_recognition_sface_2021dec.onnx",
+}
+
+
+def _face_model_dir():
+    """Mitgelieferte Modelle (exe/Programmordner) oder einmaliger Download nach DATA_DIR."""
+    for d in (os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "gesichtsmodelle"),
+              os.path.join(DATA_DIR, "gesichtsmodelle")):
+        if all(os.path.isfile(os.path.join(d, f)) for f in FACE_MODELS):
+            return d
+    import urllib.request
+    d = os.path.join(DATA_DIR, "gesichtsmodelle")
+    os.makedirs(d, exist_ok=True)
+    for f, u in FACE_MODELS.items():
+        urllib.request.urlretrieve("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/" + u,
+                                   os.path.join(d, f))
+    return d
+
+
+class FaceModel:
+    """Gesichter finden (YuNet) und als 128er-Vektor beschreiben (SFace). Ähnlichkeit ~0,36+ = gleiche Person."""
+    def __init__(self):
+        import cv2
+        self.cv2 = cv2
+        d = _face_model_dir()
+        self.det = cv2.FaceDetectorYN.create(os.path.join(d, "yunet.onnx"), "", (320, 320), 0.8, 0.3, 5000)
+        self.rec = cv2.FaceRecognizerSF.create(os.path.join(d, "sface.onnx"), "")
+        self.lock = threading.Lock()  # OpenCV-Netze sind nicht threadsicher
+
+    def detect(self, bgr):
+        with self.lock:
+            self.det.setInputSize((bgr.shape[1], bgr.shape[0]))
+            _, f = self.det.detect(bgr)
+        return [] if f is None else list(f)
+
+    def vector(self, bgr, face):
+        import numpy as np
+        with self.lock:
+            v = self.rec.feature(self.rec.alignCrop(bgr, face)).flatten().astype("float32")
+        return v / (np.linalg.norm(v) + 1e-9)
+
+    def all_vectors(self, bgr):
+        import numpy as np
+        fs = [f for f in self.detect(bgr) if min(f[2], f[3]) >= 24]  # winzige Gesichter sind unzuverlässig
+        return b"".join(self.vector(bgr, f).tobytes() for f in fs) if fs else b""  # kein Gesicht: leerer Eintrag, wird bei der Suche übersprungen
+
+    def face_in_region(self, bgr, rect):
+        """Gesicht im markierten Bereich (x,y,w,h); ohne Rahmen das größte Gesicht im Bild."""
+        fs = self.detect(bgr)
+        if rect:
+            x, y, w, h = rect
+            inside = [f for f in fs if x <= f[0] + f[2] / 2 <= x + w and y <= f[1] + f[3] / 2 <= y + h]
+            if not inside:  # Gesicht evtl. zu klein: Ausschnitt vergrößert erneut prüfen
+                import numpy as np
+                crop = bgr[int(y):int(y + h), int(x):int(x + w)]
+                if crop.size:
+                    sc = max(1.0, 640 / max(crop.shape[:2]))
+                    crop = self.cv2.resize(crop, None, fx=sc, fy=sc)
+                    cf = self.detect(crop)
+                    if cf:
+                        f = max(cf, key=lambda f: f[2] * f[3])
+                        return self.vector(crop, f)
+                return None
+            fs = inside
+        return self.vector(bgr, max(fs, key=lambda f: f[2] * f[3])) if fs else None
+
+
+_FM = None
+
+
+def faces():
+    global _FM
+    if _FM is None:
+        _FM = FaceModel()
+    return _FM
+
+
+def pil_to_bgr(im, max_side=1280):
+    import numpy as np
+    from PIL import ImageOps
+    im = ImageOps.exif_transpose(im).convert("RGB")
+    im.thumbnail((max_side, max_side))
+    return np.ascontiguousarray(np.asarray(im)[:, :, ::-1])
+
+
+def load_for_faces(path):
+    from PIL import Image
+    try:
+        im = Image.open(path)
+        im.draft("RGB", (1600, 1600))
+        return pil_to_bgr(im)
+    except Exception:
+        return None
+
+
 class Index:
     def __init__(self, embedder, db_path=DB_PATH):
         import numpy as np
@@ -83,6 +180,7 @@ class Index:
         self.lock = threading.Lock()
         with self.lock:
             self.db.execute("CREATE TABLE IF NOT EXISTS img(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS face(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
             self.db.commit()
 
     def _load_with_progress(self, progress, found):
@@ -109,59 +207,86 @@ class Index:
         finally:
             done_ev.set()
 
-    def update(self, root, progress, stop):
-        """Indexiert neue/geänderte Bilder unterhalb von root. progress(dict) wird laufend aufgerufen."""
-        np = self.np
-        progress(phase="Suche Bilder auf dem Laufwerk …", done=0, total=0, unit="")
+    def _sync(self, root, table, progress, stop, label, load, encode, before=None, B=32):
+        """Gemeinsamer Ablauf für Bild- und Gesichtsindex: nur neue/geänderte Dateien werden bearbeitet."""
+        progress(phase="Suche Bilder auf dem Laufwerk …", done=0, total=0, unit="", rate=0)
         files = list(walk_files(root, IMAGE_EXT, stop))
         with self.lock:
             known = {r[0]: (r[1], r[2]) for r in
-                     self.db.execute("SELECT path,size,mtime FROM img WHERE path LIKE ? ESCAPE '\\'",
+                     self.db.execute(f"SELECT path,size,mtime FROM {table} WHERE path LIKE ? ESCAPE '\\'",
                                      (_like(root) + "%",))}
         todo = [f for f in files if known.get(f[0]) != (f[1], f[2])]
         present = {f[0] for f in files}
         gone = [p for p in known if p not in present]
         if gone:
             with self.lock:
-                self.db.executemany("DELETE FROM img WHERE path=?", [(p,) for p in gone])
+                self.db.executemany(f"DELETE FROM {table} WHERE path=?", [(p,) for p in gone])
                 self.db.commit()
-        total, done, B = len(todo), 0, 32
-        if total:
-            self._load_with_progress(progress, len(files))
-        progress(phase="Analysiere Bilder (erster Lauf kann dauern)", done=0, total=total, found=len(files), unit="")
+        total, done = len(todo), 0
+        if total and before:
+            before(len(files))
+        progress(phase=label, done=0, total=total, found=len(files), unit="")
         t0 = time.time()
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
             for i in range(0, total, B):
                 if stop.is_set():
                     break
                 chunk = todo[i:i + B]
-                ims = list(ex.map(lambda f: load_for_embedding(f[0]), chunk))
+                ims = list(ex.map(lambda f: load(f[0]), chunk))
                 ok = [(f, im) for f, im in zip(chunk, ims) if im is not None]
-                rows = []
-                if ok:
-                    vecs = self.emb.images([im for _, im in ok]).astype("float32")
-                    rows = [(f[0], f[1], f[2], v.tobytes()) for (f, _), v in zip(ok, vecs)]
-                # Defekte Bilder merken (leerer Vektor), damit sie nicht jedes Mal neu versucht werden
-                bad = [(f[0], f[1], f[2], b"") for f, im in zip(chunk, ims) if im is None]
+                vals = encode([im for _, im in ok]) if ok else []
+                rows = [(f[0], f[1], f[2], v) for (f, _), v in zip(ok, vals)]
+                # Defekte Bilder merken (leerer Eintrag), damit sie nicht jedes Mal neu versucht werden
+                rows += [(f[0], f[1], f[2], b"") for f, im in zip(chunk, ims) if im is None]
                 with self.lock:
-                    self.db.executemany("INSERT OR REPLACE INTO img VALUES(?,?,?,?)", rows + bad)
+                    self.db.executemany(f"INSERT OR REPLACE INTO {table} VALUES(?,?,?,?)", rows)
                     self.db.commit()
                 done += len(chunk)
                 rate = done / max(time.time() - t0, 1e-6)
                 progress(done=done, total=total, rate=round(rate, 1), eta=int((total - done) / rate))
         progress(phase="Fertig", unit="", done=done, total=total, found=len(files))
 
-    def search(self, root, query, limit=200, min_score=0.20):
+    def update(self, root, progress, stop):
+        """Bild-Index (CLIP) für alle Bilder unterhalb von root."""
+        self._sync(root, "img", progress, stop, "Analysiere Bilder (erster Lauf kann dauern)",
+                   load_for_embedding,
+                   lambda ims: [v.tobytes() for v in self.emb.images(ims).astype("float32")],
+                   before=lambda n: self._load_with_progress(progress, n))
+
+    def update_faces(self, root, progress, stop):
+        """Gesichts-Index: pro Bild alle gefundenen Gesichter als 128er-Vektoren (leer = kein Gesicht)."""
+        fm = faces()
+        self._sync(root, "face", progress, stop, "Analysiere Gesichter (einmalig, kann dauern)",
+                   load_for_faces, lambda ims: [fm.all_vectors(im) for im in ims], B=16)
+
+    def _search_vec(self, root, table, q, limit, min_score, per_face=False):
         np = self.np
         with self.lock:
-            rows = self.db.execute("SELECT path,v FROM img WHERE path LIKE ? ESCAPE '\\' AND length(v)>0",
+            rows = self.db.execute(f"SELECT path,v FROM {table} WHERE path LIKE ? ESCAPE '\\' AND length(v)>0",
                                    (_like(root) + "%",)).fetchall()
         if not rows:
             return []
-        M = np.vstack([np.frombuffer(v, dtype="float32") for _, v in rows])
-        s = M @ self.emb.text(query).astype("float32")
+        q = q.astype("float32")
+        if per_face:  # bester Treffer unter allen Gesichtern eines Bildes
+            s = np.array([float((np.frombuffer(v, dtype="float32").reshape(-1, 128) @ q).max()) for _, v in rows])
+        else:
+            s = np.vstack([np.frombuffer(v, dtype="float32") for _, v in rows]) @ q
         order = np.argsort(-s)[:limit]
         return [{"path": rows[i][0], "score": float(s[i])} for i in order if s[i] >= min_score]
+
+    def search_image(self, root, pil_crop, limit=300, min_score=0.6):
+        return self._search_vec(root, "img", self.emb.images([pil_crop])[0], limit, min_score)
+
+    def search_face(self, root, face_vec, limit=300, min_score=0.36):
+        return self._search_vec(root, "face", face_vec, limit, min_score, per_face=True)
+
+    def count_faces(self, root):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM face WHERE path LIKE ? ESCAPE '\\'",
+                                   (_like(root) + "%",)).fetchone()[0]
+
+    def search(self, root, query, limit=200, min_score=0.20):
+        return self._search_vec(root, "img", self.emb.text(query), limit, min_score)
 
     def count(self, root):
         with self.lock:

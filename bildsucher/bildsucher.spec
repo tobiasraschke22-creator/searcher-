@@ -1,6 +1,9 @@
 # PyInstaller-Bauplan: erzeugt dist/Bildsucher/ (portabler Ordner, keine Installation nötig)
 from PyInstaller.utils.hooks import collect_all, copy_metadata
+import os
 datas, binaries, hidden = [("index.html", ".")], [], []
+if os.path.isdir("gesichtsmodelle"):  # vom GitHub-Build heruntergeladen
+    datas.append(("gesichtsmodelle", "gesichtsmodelle"))
 for pkg in ["sentence_transformers", "transformers", "tokenizers", "safetensors", "huggingface_hub", "pillow_heif", "kernels"]:
     try:
         d, b, h = collect_all(pkg); datas += d; binaries += b; hidden += h

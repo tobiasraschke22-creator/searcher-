@@ -20,7 +20,10 @@ Treffer einzeln oder alle markieren und in einen anderen Ordner **kopieren** (Or
 1. **Ordner/Festplatte wählen**. Reiter *Bilder*: Die Festplatte wird einmal analysiert (bei vielen Fotos Stunden; auf einer GPU viel schneller). Der Index wird in `~/.bildsucher` gespeichert, spätere Läufe analysieren nur Neues.
 2. Suchbegriff eingeben (Deutsch oder Englisch), Enter. Zahl im Bild = Ähnlichkeit. Doppelklick = große Ansicht.
 3. Markieren (Klick), *Alle markieren*, dann *Markierte kopieren …* und Zielordner wählen.
-4. Reiter *Videos*: *Videos auflisten* zeigt alle Videodateien (optional nach Dateiname filtern), markieren und kopieren wie oben. Der Inhalt der Videos wird nicht analysiert.
+4. **Mit Referenzbild suchen**: Foto hochladen (oder in der Großansicht „Als Referenzbild verwenden“), mit der Maus einen Rahmen um das Gesuchte ziehen und *Objekt / Motiv* oder *Gesicht / Person* wählen.
+   - Objekt: findet ähnlich aussehende Motive (nutzt den vorhandenen Bild-Index).
+   - Gesicht: findet dieselbe Person. Beim ersten Mal werden alle Bilder einmalig nach Gesichtern analysiert. Sehr kleine, verdeckte oder seitliche Gesichter werden oft nicht erkannt.
+5. Reiter *Videos*: *Videos auflisten* zeigt alle Videodateien (optional nach Dateiname filtern), markieren und kopieren wie oben. Der Inhalt der Videos wird nicht analysiert.
 
 Hinweis: Die Suche ist ein Ähnlichkeitsmodell (CLIP), kein Garant – "Genauigkeit" regelt, wie streng gefiltert wird.
 Tests: `python test_app.py`.

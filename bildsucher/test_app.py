@@ -42,6 +42,13 @@ assert call("/thumb")[:2] == b"\xff\xd8"
 assert b"Bildsucher" in urllib.request.urlopen(b + "/").read()
 try: urllib.request.urlopen(b + "/thumb?path=x"); assert 0
 except urllib.error.HTTPError as e: assert e.code == 403
+import base64, io
+buf = io.BytesIO(); Image.new("RGB", (40, 40), (250, 10, 10)).save(buf, "PNG")
+r = json.loads(call("/api/ref_search", {"root": d, "mode": "objekt", "image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
+                                        "rect": [0, 0, 0.5, 0.5], "min_score": 0.5}))
+assert [os.path.basename(x["path"]) for x in r["results"]] == ["rot.jpg"], r
+r = json.loads(call("/api/ref_search", {"root": d, "mode": "objekt", "path": d + "/sub/blau.PNG", "min_score": 0.5}))
+assert [os.path.basename(x["path"]) for x in r["results"]] == ["blau.PNG"], r
 app.ROOTS.clear()
 try: call("/thumb"); assert 0
 except urllib.error.HTTPError as e: assert e.code == 403   # außerhalb gewählter Ordner

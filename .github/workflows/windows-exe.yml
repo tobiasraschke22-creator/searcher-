@@ -19,6 +19,14 @@ jobs:
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt pyinstaller
+      - name: Gesichtserkennungs-Modelle laden (werden in die exe gepackt)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force gesichtsmodelle | Out-Null
+          $b = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models"
+          Invoke-WebRequest "$b/face_detection_yunet/face_detection_yunet_2023mar.onnx" -OutFile gesichtsmodelle\yunet.onnx
+          Invoke-WebRequest "$b/face_recognition_sface/face_recognition_sface_2021dec.onnx" -OutFile gesichtsmodelle\sface.onnx
+          if ((Get-Item gesichtsmodelle\sface.onnx).Length -lt 1000000) { throw "SFace-Modell unvollständig" }
       - name: Tests
         run: python test_app.py
       - name: exe bauen

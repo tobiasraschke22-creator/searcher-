@@ -1,5 +1,5 @@
 """Bildsucher – lokale App. Start: python app.py  (öffnet den Browser auf 127.0.0.1)."""
-import os, sys, json, io, threading, secrets, webbrowser, string, hashlib
+import os, sys, json, io, threading, secrets, webbrowser, string, hashlib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import core
@@ -84,6 +84,36 @@ def thumb(path, size):
         return f.read()
 
 
+def ref_search(data):
+    """Suche mit Referenzbild: markierter Bereich als Objekt (CLIP) oder als Gesicht (SFace)."""
+    from PIL import Image, ImageOps
+    root = os.path.abspath(data["root"]); ROOTS.add(root)
+    if data.get("path"):
+        if not allowed(data["path"]):
+            return {"error": "Bild liegt nicht im gewählten Ordner"}
+        im = Image.open(data["path"])
+    else:
+        im = Image.open(io.BytesIO(base64.b64decode(data["image"].split(",", 1)[-1])))
+    im = ImageOps.exif_transpose(im).convert("RGB")
+    rect, ms, limit = data.get("rect"), float(data.get("min_score", 0)), int(data.get("limit", 300))
+    if data.get("mode") == "gesicht":
+        if not index().count_faces(root):
+            return {"need": "faces"}
+        bgr = core.pil_to_bgr(im)
+        H, W = bgr.shape[:2]
+        v = core.faces().face_in_region(bgr, [rect[0] * W, rect[1] * H, rect[2] * W, rect[3] * H] if rect else None)
+        if v is None:
+            return {"error": "Im markierten Bereich wurde kein Gesicht erkannt – Rahmen etwas größer ziehen "
+                             "oder ein Foto nehmen, auf dem das Gesicht gut von vorn zu sehen ist."}
+        return {"results": index().search_face(root, v, limit, ms)}
+    if not index().count(root):
+        return {"need": "index"}
+    if rect:
+        im = im.crop((rect[0] * im.width, rect[1] * im.height,
+                      (rect[0] + rect[2]) * im.width, (rect[1] + rect[3]) * im.height))
+    return {"results": index().search_image(root, im, limit, ms)}
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -143,6 +173,15 @@ class H(BaseHTTPRequestHandler):
                 root = os.path.abspath(data["root"]); ROOTS.add(root)
                 res = index().search(root, data["query"], int(data.get("limit", 300)), float(data.get("min_score", 0.2)))
                 return self.send(200, {"results": res, "indexed": index().count(root)})
+            if u.path == "/api/index_faces":
+                root = os.path.abspath(data["root"])
+                if not os.path.isdir(root):
+                    return self.send(400, {"error": "Ordner nicht gefunden"})
+                ROOTS.add(root)
+                ok = start_job("faces", lambda pr, stop: index().update_faces(root, pr, stop))
+                return self.send(200, {"started": ok})
+            if u.path == "/api/ref_search":
+                return self.send(200, ref_search(data))
             if u.path == "/api/videos":
                 root = os.path.abspath(data["root"])
                 if not os.path.isdir(root):

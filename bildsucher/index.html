@@ -30,6 +30,7 @@ dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);colo
  <div class="row"><button onclick="pick('root')">📁 Ordner/Festplatte wählen</button><span id="root" class="mu">– noch keiner gewählt –</span></div>
  <div id="pI"><div class="row"><input id="q" type="text" placeholder="z. B. rote Katze, Strand bei Sonnenuntergang, Auto …" onkeydown="if(event.key=='Enter')search()">
   <button class="p" onclick="search()">Suchen</button>
+  <button onclick="openRef()" title="Foto hochladen, Objekt oder Gesicht markieren, ähnliche Bilder finden">📷 Mit Referenzbild suchen</button>
   <label class="mu">Genauigkeit <select id="ms"><option value="0">alle (sortiert)</option><option value="0.18" selected>locker</option><option value="0.21">normal</option><option value="0.24">streng</option></select></label></div>
   <div id="ix" class="mu"></div></div>
  <div id="pV" style="display:none"><div class="row"><input id="vf" type="text" placeholder="optional: Teil des Dateinamens/Pfads filtern" onkeydown="if(event.key=='Enter')vids()">
@@ -41,10 +42,18 @@ dialog{border:1px solid var(--bd);border-radius:10px;background:var(--card);colo
 <main><div id="msg" class="mu"></div><div id="grid"></div><table id="tb" style="display:none"></table></main>
 <dialog id="dlg"><h3 style="margin-top:0">Ordner wählen</h3><div class="mu" id="dp"></div><div id="dl"></div>
  <div class="row" style="justify-content:flex-end"><button onclick="dlg.close()">Abbrechen</button><button class="p" onclick="choose()">Diesen Ordner nehmen</button></div></dialog>
-<div id="big" onclick="this.style.display='none'"><img></div>
+<div id="big" onclick="this.style.display='none'"><img><button class="p" style="position:fixed;bottom:20px;left:50%;transform:translateX(-50%)" onclick="event.stopPropagation();$('big').style.display='none';openRef(bigPath)">📷 Als Referenzbild verwenden</button></div>
+<dialog id="rdlg" style="width:auto;max-width:94vw"><h3 style="margin-top:0">Mit Referenzbild suchen</h3>
+ <div class="row"><input type="file" id="rf" accept="image/*">
+  <label><input type="radio" name="rm" value="objekt" checked> Objekt / Motiv</label>
+  <label><input type="radio" name="rm" value="gesicht"> Gesicht / Person</label></div>
+ <div class="mu" style="margin-bottom:6px">Mit der Maus einen Rahmen um das Gesuchte ziehen. Ohne Rahmen: ganzes Bild bzw. das größte Gesicht.</div>
+ <div style="position:relative;display:inline-block"><img id="rimg" alt="" draggable="false" style="max-width:88vw;max-height:62vh;display:block;cursor:crosshair;user-select:none;touch-action:none;min-width:200px;min-height:120px;background:var(--bg)">
+  <div id="rbox" style="position:absolute;border:2px solid #ef4444;background:#ef444433;display:none;pointer-events:none"></div></div>
+ <div class="row" style="justify-content:flex-end"><button onclick="rdlg.close()">Abbrechen</button><button class="p" onclick="refSearch()">Ähnliche suchen</button></div></dialog>
 <script>
 const T="__TOKEN__",$=id=>document.getElementById(id),dlg=$('dlg');
-let mode='i',root='',items=[],sel=new Set(),cur='',pickFor='',timer=null;
+let bigPath=null,ref={},rect=null,drag=null,lastRef=null,mode='i',root='',items=[],sel=new Set(),cur='',pickFor='',timer=null;
 const q=o=>Object.entries(o).map(([k,v])=>'&'+k+'='+encodeURIComponent(v)).join('');
 const get=(p,o={})=>fetch(p+'?t='+T+q(o)).then(r=>r.json());
 const post=(p,b)=>fetch(p+'?t='+T,{method:'POST',body:JSON.stringify(b)}).then(r=>r.json());
@@ -62,14 +71,16 @@ async function choose(){if(!cur)return;dlg.close();
  if(pickFor=='root'){root=cur;$('root').textContent=root;if(mode=='i')startIndex()}
  else doCopy(cur)}
 async function startIndex(){const r=await post('/api/index',{root});if(r.error){$('msg').textContent=r.error;return}poll('index')}
-function poll(job){$('bar').style.display='';clearInterval(timer);timer=setInterval(async()=>{
+function poll(job,then){$('bar').style.display='';clearInterval(timer);timer=setInterval(async()=>{
  const s=await get('/api/status',{job});const pct=s.total?100*s.done/s.total:0;$('bar').className=s.total?'bar':'bar busy';$('bi').style.width=pct+'%';
- if(job=='index')$('ix').textContent=`${s.phase||''} ${s.total?s.done+' / '+s.total+(s.unit?' '+s.unit:''):''} ${s.found!=null?'(Bilder gefunden: '+s.found+')':''} ${s.rate&&!s.unit?'· '+s.rate+' Bilder/s · noch ca. '+fmt(s.eta):''}`;
+ if(job=='index'||job=='faces')$('ix').textContent=`${s.phase||''} ${s.total?s.done+' / '+s.total+(s.unit?' '+s.unit:''):''} ${s.found!=null?'(Bilder gefunden: '+s.found+')':''} ${s.rate&&!s.unit?'· '+s.rate+' Bilder/s · noch ca. '+fmt(s.eta):''}`;
  if(job=='videos')$('msg').textContent='Suche Videos … bisher gefunden: '+(s.found||0);
  if(job=='copy')$('msg').textContent=`Kopiere … ${s.done||0} / ${s.total||0}`;
  if(!s.running){clearInterval(timer);$('bar').style.display='none';
   if(s.error){$('msg').textContent='Fehler: '+s.error;return}
   if(job=='index')$('ix').textContent='Index bereit ✔ – jetzt suchen.';
+  if(job=='faces')$('ix').textContent='Gesichter-Index bereit ✔';
+  if(then)then();
   if(job=='videos'){items=await get('/api/result',{job});sel.clear();$('msg').textContent=items.length+' Videos gefunden';render()}
   if(job=='copy'){const e=s.errors||[];$('msg').textContent=`Fertig: ${s.copied||0} Dateien kopiert`+(e.length?`, ${e.length} Fehler: `+e[0]:'')}}},700)}
 async function search(){if(!root)return pick('root');const t=$('q').value.trim();if(!t)return;
@@ -84,7 +95,7 @@ function render(){const g=$('grid'),tb=$('tb');g.innerHTML='';tb.innerHTML='';
  items.forEach((it,i)=>{
   if(mode=='i'){const d=document.createElement('div');d.className='c'+(sel.has(i)?' sel':'');
    d.innerHTML=`<input type="checkbox" class="ck" ${sel.has(i)?'checked':''}><span class="sc">${Math.round(it.score*100)}</span><img loading="lazy" src="/thumb?t=${T}&path=${encodeURIComponent(it.path)}"><div class="n">${esc(name(it.path))}</div>`;
-   d.onclick=e=>{if(e.target.tagName=='IMG'&&e.detail==2){const b=$('big');b.querySelector('img').src='/thumb?t='+T+'&size=1200&path='+encodeURIComponent(it.path);b.style.display='flex';return}tog(i)};
+   d.onclick=e=>{if(e.target.tagName=='IMG'&&e.detail==2){bigPath=it.path;const b=$('big');b.querySelector('img').src='/thumb?t='+T+'&size=1200&path='+encodeURIComponent(it.path);b.style.display='flex';return}tog(i)};
    d.title=it.path;g.appendChild(d)}
   else{const r=tb.insertRow();r.innerHTML=`<td><input type="checkbox" ${sel.has(i)?'checked':''}></td><td>${esc(it.path)}</td><td>${(it.size/1048576).toFixed(1)} MB</td>`;r.onclick=()=>tog(i)}});
  upd()}
@@ -94,4 +105,26 @@ function upd(){$('cnt').textContent=sel.size+' von '+items.length+' markiert';$(
 function copy(){pickFor='dest';nav('').then(()=>dlg.showModal())}
 async function doCopy(dest){const paths=[...sel].map(i=>items[i].path);
  const r=await post('/api/copy',{paths,dest});if(r.error){$('msg').textContent=r.error;return}poll('copy')}
+const TH={objekt:{'0':0,'0.18':0.55,'0.21':0.65,'0.24':0.75},gesicht:{'0':-1,'0.18':0.30,'0.21':0.36,'0.24':0.45}};
+const rdlg=$('rdlg'),ri=$('rimg');
+function openRef(path){if(!root)return pick('root');ref={path:path||null,data:null};rect=null;$('rbox').style.display='none';$('rf').value='';
+ ri.src=path?'/thumb?t='+T+'&size=1200&path='+encodeURIComponent(path):'';rdlg.showModal()}
+$('rf').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();
+ r.onload=()=>{ref={path:null,data:r.result};ri.src=r.result;rect=null;$('rbox').style.display='none'};r.readAsDataURL(f)};
+ri.onpointerdown=e=>{if(!ri.src)return;const b=ri.getBoundingClientRect();drag={x:e.clientX-b.left,y:e.clientY-b.top};ri.setPointerCapture(e.pointerId);e.preventDefault()};
+ri.onpointermove=e=>{if(!drag)return;const b=ri.getBoundingClientRect();
+ const x=Math.max(0,Math.min(b.width,e.clientX-b.left)),y=Math.max(0,Math.min(b.height,e.clientY-b.top));
+ const L=Math.min(x,drag.x),Tp=Math.min(y,drag.y),W=Math.abs(x-drag.x),H=Math.abs(y-drag.y);
+ Object.assign($('rbox').style,{display:'block',left:L+'px',top:Tp+'px',width:W+'px',height:H+'px'});
+ rect=W>8&&H>8?[L/b.width,Tp/b.height,W/b.width,H/b.height]:null};
+ri.onpointerup=()=>{drag=null;if(!rect)$('rbox').style.display='none'};
+function refSearch(){if(!ref.path&&!ref.data){alert('Bitte zuerst ein Foto auswählen.');return}
+ const m=document.querySelector('input[name=rm]:checked').value;rdlg.close();
+ lastRef={root,mode:m,path:ref.path,image:ref.data,rect};doRef()}
+async function doRef(){const m=lastRef.mode;$('msg').textContent='Suche ähnliche Bilder …';
+ const r=await post('/api/ref_search',{...lastRef,min_score:TH[m][$('ms').value]});
+ if(r.error){$('msg').textContent=r.error;return}
+ if(r.need){$('msg').textContent=(r.need=='faces'?'Gesichter':'Bilder')+' werden einmalig analysiert – danach startet die Suche automatisch.';
+  await post(r.need=='faces'?'/api/index_faces':'/api/index',{root});poll(r.need=='faces'?'faces':'index',doRef);return}
+ items=r.results;sel.clear();$('msg').textContent=items.length+' ähnliche Bilder ('+(m=='gesicht'?'Gesicht':'Objekt')+')';render()}
 </script></body></html>
