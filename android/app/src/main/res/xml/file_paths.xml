@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Fotos auf der USB-Festplatte (/storage/XXXX-XXXX/...) zum Teilen/Öffnen freigeben -->
+    <root-path name="speicher" path="/storage" />
+    <external-path name="intern" path="." />
+</paths>

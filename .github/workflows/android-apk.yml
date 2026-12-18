@@ -1,0 +1,86 @@
+# Baut die Android-App (APK) und stellt sie unter "Releases" zum Download bereit.
+# Die KI-Modelle werden dabei aus denselben Modellen wie die Windows-Version erzeugt (ONNX),
+# damit die index.db vom PC auf dem Handy weiterbenutzt werden kann.
+name: Android-APK bauen
+on:
+  push:
+    paths: ["android/**", ".github/workflows/android-apk.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults: { run: { working-directory: android } }
+    env:
+      BILDSUCHER_MODELLE: ${{ github.workspace }}/android/build-modelle
+      VERSION_CODE: ${{ github.run_number }}
+      VERSION_NAME: "1.${{ github.run_number }}"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Python-Pakete (Torch nur CPU)
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install sentence-transformers onnx onnxruntime onnxscript
+      - name: KI-Modelle nach ONNX exportieren
+        run: |
+          python tools/export_models.py "$BILDSUCHER_MODELLE"
+          cp core/src/test/resources/fixtures/blank.bin "$BILDSUCHER_MODELLE/"
+          ls -la "$BILDSUCHER_MODELLE"
+      - name: Tests (Handy-KI muss dieselben Vektoren liefern wie die Windows-Version)
+        run: ./gradlew --no-daemon :core:test :app:testDebugUnitTest
+      # Signierschlüssel: Repository-Secret SIGN_KEYSTORE_B64 (+ SIGN_PASSWORD), falls gesetzt –
+      # sonst ein beim ersten Lauf erzeugter Schlüssel, der im Actions-Cache aufbewahrt wird.
+      - name: Signierschlüssel aus dem Cache
+        uses: actions/cache@v4
+        with: { path: ~/.bildsucher-signing, key: bildsucher-signing-v1 }
+      - name: Signierschlüssel bereitstellen
+        env:
+          KS_B64: ${{ secrets.SIGN_KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.SIGN_PASSWORD }}
+        run: |
+          d=~/.bildsucher-signing; mkdir -p $d
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/secret.jks"
+            { echo "SIGN_KEYSTORE=$RUNNER_TEMP/secret.jks"; echo "SIGN_PASSWORD=$KS_PW"; } >> "$GITHUB_ENV"
+            echo "Schlüssel aus Repository-Secret"
+          else
+            if [ ! -f $d/bildsucher.jks ]; then
+              pw=$(openssl rand -hex 16); echo "$pw" > $d/pw
+              keytool -genkeypair -keystore $d/bildsucher.jks -storetype PKCS12 -storepass "$pw" -keypass "$pw" \
+                -alias bildsucher -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=Bildsucher"
+              echo "Neuer Schlüssel erzeugt"
+            fi
+            echo "::add-mask::$(cat $d/pw)"
+            { echo "SIGN_KEYSTORE=$d/bildsucher.jks"; echo "SIGN_PASSWORD=$(cat $d/pw)"; } >> "$GITHUB_ENV"
+          fi
+      - name: APK bauen
+        run: |
+          ./gradlew --no-daemon :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk Bildsucher.apk
+          mb=$(( $(stat -c %s Bildsucher.apk) / 1048576 )); echo "APK-Größe: $mb MB"
+          [ $mb -lt 2000 ]
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)"/apksigner verify --print-certs Bildsucher.apk | head -3
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)"/apksigner verify --print-certs Bildsucher.apk | grep -q "CN=Bildsucher"
+      - name: Bildschirmfotos aufbewahren
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: bildschirmfotos, path: android/app/build/screenshots, if-no-files-found: ignore }
+      - name: Als Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ github.run_number }}
+          name: Bildsucher für Android (Build ${{ github.run_number }})
+          files: android/Bildsucher.apk
+          body: |
+            Android-App (ab Android 11) – sucht Fotos auf der per USB-C angeschlossenen Festplatte.
+            Die KI läuft komplett auf dem Handy, ohne Internet. Die index.db der Windows-Version wird weiterbenutzt.
+            1. Bildsucher.apk auf dem Handy herunterladen und öffnen (Installation aus "unbekannten Quellen" erlauben)
+            2. In der App "Zugriff erlauben" → "Zugriff auf alle Dateien" einschalten
+            3. Festplatte per USB-C anschließen, auswählen, index.db antippen – fertig
