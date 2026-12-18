@@ -75,6 +75,49 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- index.db selbst wählen ----------
+    /** Ordner im Datei-Browser; null = Browser zu. */
+    var browseDir by mutableStateOf<File?>(null)
+    val browseRoots: List<Drive> get() = drives.ifEmpty { lib.drives() }
+
+    fun browse(start: File? = null) {
+        browseDir = start ?: drive?.dir ?: browseRoots.firstOrNull()?.dir ?: File("/storage")
+    }
+
+    /** Vom Benutzer gewählte Datei öffnen. Liegt sie auf einer USB-Festplatte, wird diese ausgewählt;
+     *  liegt sie im Handy-Speicher (z. B. Download), bleibt die gewählte Festplatte für die Fotos. */
+    fun pickFile(f: File) {
+        browseDir = null
+        if (!f.isFile) { error = "Datei nicht gefunden: ${f.path}"; return }
+        if (!f.name.lowercase().endsWith(".db")) { error = "Das ist keine Index-Datei (.db): ${f.name}"; return }
+        val d = lib.driveOf(f)
+        if (d != null && (d.removable || drive == null)) drive = d
+        if (indexFiles.none { it.file == f }) indexFiles = indexFiles + IndexFile(f, f.length() / 1048576.0)
+        open(f)
+    }
+
+    /** Ergebnis der Android-Dateiauswahl: Pfad aus der Dokument-ID ermitteln. */
+    fun pickUri(uri: android.net.Uri?) {
+        uri ?: return
+        val f = uriToFile(uri)
+        if (f == null) { error = "Diese Datei kann die App nicht direkt öffnen. Bitte über „Ordner durchblättern“ wählen."; return }
+        pickFile(f)
+    }
+
+    private fun uriToFile(uri: android.net.Uri): File? = runCatching {
+        val id = android.provider.DocumentsContract.getDocumentId(uri)
+        when {
+            id.startsWith("raw:") -> File(id.removePrefix("raw:"))
+            id.startsWith("primary:") -> File(Environment.getExternalStorageDirectory(), id.removePrefix("primary:"))
+            ':' in id && !id.startsWith("msf:") -> File("/storage/" + id.substringBefore(':'), id.substringAfter(':'))
+            else -> { // z. B. Downloads-Anbieter: Dateiname im Download-Ordner suchen
+                val name = getApplication<Application>().contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                name?.let { File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), it) }
+            }
+        }
+    }.getOrNull()?.takeIf { it.isFile }
+
     fun newIndexFile(d: Drive) = File(d.dir, "Bildsucher-Handy/daten/index.db")
 
     fun open(file: File) {

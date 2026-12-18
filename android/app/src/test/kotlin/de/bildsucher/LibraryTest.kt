@@ -102,6 +102,20 @@ class LibraryTest {
         d.deleteRecursively()
     }
 
+    /** Index tief in einem großen Foto-Archiv: die alte Tiefensuche hat sich in den Foto-Ordnern verlaufen. */
+    @Test fun indexInGrossemArchivFinden() {
+        val d = Files.createTempDirectory("archiv").toFile()
+        for (a in 0 until 40) for (b in 0 until 40) for (c in 0 until 5) File(d, "Fotos $a/Album $b/Teil $c").mkdirs()   // 8000+ Ordner
+        File(d, "\$RECYCLE.BIN/x/index.db").apply { parentFile!!.mkdirs(); writeText("") }
+        val idx = File(d, "Zubehoer/Bildsucher2-Windows/Bildsucher/daten/index.db").apply { parentFile!!.mkdirs(); writeText("") }
+        val lib = Library(ApplicationProvider.getApplicationContext(), encoder = { Fake(FloatArray(512)) })
+        val t = System.currentTimeMillis()
+        val found = lib.findIndexFiles(Drive("Platte", d, true)).map { it.file }
+        assertEquals(listOf(idx), found)
+        assertTrue("zu langsam", System.currentTimeMillis() - t < 20000)
+        assertTrue(Library.isIndexName("index.db") && Library.isIndexName("Index-alt.db") && !Library.isIndexName("index.db-wal"))
+    }
+
     @Test fun neuerIndex() {
         val d = Files.createTempDirectory("leer").toFile()
         val lib = Library(ApplicationProvider.getApplicationContext(), encoder = { Fake(FloatArray(512)) })

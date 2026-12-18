@@ -77,6 +77,7 @@ class ScreenshotTest {
                     1 -> SetupScreen(vm)
                     2 -> SearchScreen(vm)
                     3 -> DetailScreen(vm, 0)
+                    5 -> SetupScreen(vm)
                     4 -> { SearchScreen(vm); AnalysisDialog(vm, Library.Progress("Analysiere neue Bilder", 120, 480, 71713, 3)) }
                 }
             }
@@ -94,5 +95,8 @@ class ScreenshotTest {
         vm.results = vm.results.sortedByDescending { it.path.endsWith("mittel.jpg") }
         mode = 3; shot("6_grossansicht")
         mode = 4; shot("7_analyse")
+        File(vm.drive!!.dir, "Bildsucher/daten/thumbs").mkdirs(); File(vm.drive!!.dir, "Urlaub 2019").mkdirs()
+        vm.browseDir = File("/storage"); mode = 5; shot("8_browser_start")
+        vm.browseDir = File(vm.drive!!.dir, "Bildsucher/daten"); shot("9_browser_daten")
     }
 }

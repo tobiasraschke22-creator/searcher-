@@ -8,7 +8,9 @@ import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -142,6 +144,8 @@ fun PermissionScreen() {
 
 @Composable
 fun SetupScreen(vm: AppVm) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { vm.pickUri(it) }
+    vm.browseDir?.let { FileBrowser(vm, it) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(vertical = 16.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -162,7 +166,8 @@ fun SetupScreen(vm: AppVm) {
             }
         }
         item {
-            if (vm.drives.none { it.removable }) Text("Keine USB-Festplatte gefunden. Anschließen (ggf. Benachrichtigung „USB-Speicher“ antippen) und dann aktualisieren.",
+            if (vm.drives.none { it.removable }) Text("Keine USB-Festplatte gefunden. Anschließen (ggf. Benachrichtigung „USB-Speicher“ antippen) und dann aktualisieren. " +
+                "Hinweis: Viele Handys können NTFS-formatierte Platten nicht lesen, nur exFAT/FAT32.",
                 color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
             OutlinedButton(onClick = { vm.refreshDrives() }) { Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Laufwerke aktualisieren") }
             Spacer(Modifier.height(20.dp))
@@ -186,13 +191,84 @@ fun SetupScreen(vm: AppVm) {
         }
         item {
             if (!vm.searchingIndex && vm.indexFiles.isEmpty() && vm.drive != null)
-                Text("Keine index.db gefunden.", modifier = Modifier.padding(vertical = 6.dp))
+                Text("Keine index.db automatisch gefunden – bitte selbst auswählen:", modifier = Modifier.padding(vertical = 6.dp))
+            Spacer(Modifier.height(4.dp))
+            Button(onClick = { vm.browse() }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Search, null); Spacer(Modifier.width(8.dp)); Text("index.db selbst suchen (Ordner durchblättern)")
+            }
+            OutlinedButton(onClick = { runCatching { picker.launch(arrayOf("*/*")) }.onFailure { vm.error = "Dateiauswahl nicht verfügbar" } },
+                modifier = Modifier.fillMaxWidth()) { Text("Android-Dateiauswahl öffnen") }
+            Spacer(Modifier.height(12.dp))
             vm.drive?.let { d ->
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = { vm.open(vm.newIndexFile(d)) }) { Text("Neuen Index auf der Festplatte anlegen") }
                 Text("Dann werden alle Bilder auf dem Handy analysiert (dauert lange). Besser: index.db vom PC benutzen.",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+}
+
+/** Einfacher Datei-Browser: Ordner und .db-Dateien, Laufwerke als Einstieg. */
+@Composable
+fun FileBrowser(vm: AppVm, dir: File) {
+    val roots = remember { vm.browseRoots }
+    val atRoot = dir.path == "/storage"
+    val entries = remember(dir) {
+        if (atRoot) roots.map { it.dir }
+        else (dir.listFiles() ?: emptyArray()).filter { (it.isDirectory && !it.name.startsWith(".")) || it.name.lowercase().endsWith(".db") }
+            .sortedWith(compareBy<File>({ !(it.isFile && Library.isIndexName(it.name)) }, { it.isFile }, { !it.name.lowercase().contains("bildsucher") }, { it.name.lowercase() }))
+    }
+    val rootOf = roots.firstOrNull { dir.path == it.dir.path }
+    BackHandler { vm.browseDir = if (atRoot) null else if (rootOf != null) File("/storage") else dir.parentFile }
+    androidx.compose.ui.window.Dialog(onDismissRequest = { vm.browseDir = null },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { vm.browseDir = null }) { Icon(Icons.Default.Close, "Schließen") }
+                    Column(Modifier.weight(1f)) {
+                        Text("index.db auswählen", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(if (atRoot) "Speicherort wählen" else dir.path, fontSize = 12.sp, maxLines = 2,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                HorizontalDivider()
+                LazyColumn(Modifier.weight(1f)) {
+                    if (!atRoot) item {
+                        BrowserRow("⬆️", if (rootOf != null) "Speicherorte" else "Übergeordneter Ordner", null) {
+                            vm.browseDir = if (rootOf != null) File("/storage") else dir.parentFile
+                        }
+                    }
+                    items(entries, key = { it.path }) { f ->
+                        val drv = if (atRoot) roots.firstOrNull { it.dir == f } else null
+                        when {
+                            drv != null -> BrowserRow(if (drv.removable) "💽" else "📱", drv.name, f.path) { vm.browseDir = f }
+                            f.isDirectory -> BrowserRow("📁", f.name, null) { vm.browseDir = f }
+                            else -> BrowserRow("🗂️", f.name, "%.1f MB · antippen zum Öffnen".format(f.length() / 1048576.0), highlight = true) { vm.pickFile(f) }
+                        }
+                    }
+                    if (entries.isEmpty()) item {
+                        Text(if (atRoot) "Kein Speicher gefunden." else "Leer (keine Ordner oder .db-Dateien).", Modifier.padding(16.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text("Die index.db der PC-Version liegt im Ordner „daten“ neben der Bildsucher.exe.", Modifier.padding(12.dp),
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserRow(icon: String, title: String, sub: String?, highlight: Boolean = false, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(icon, fontSize = 22.sp)
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(title, fontWeight = if (highlight) FontWeight.Bold else FontWeight.Normal,
+                color = if (highlight) MaterialTheme.colorScheme.primary else Color.Unspecified)
+            sub?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

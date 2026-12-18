@@ -69,22 +69,36 @@ class Library(private val ctx: Context, encoder: (() -> Encoder)? = null) {
         }.sortedByDescending { it.removable }
     }
 
-    /** Sucht index.db auf der Festplatte (Bildsucher-Ordner, bis 4 Ebenen tief) und in Download/Dokumente. */
+    /** Sucht index.db auf der Festplatte und in Download/Dokumente. Breitensuche, Ordner mit
+     *  „bildsucher“/„daten“ im Namen zuerst – so wird der Index gefunden, bevor die Suche sich in
+     *  tausenden Foto-Ordnern verliert. */
     fun findIndexFiles(d: Drive?): List<IndexFile> {
         val out = LinkedHashSet<File>()
-        fun scan(root: File, depth: Int, budget: IntArray) {
-            if (depth < 0 || budget[0] <= 0) return
-            val list = root.listFiles() ?: return
-            budget[0] -= 1
-            for (f in list) {
-                if (f.isFile && f.name.lowercase().let { it == "index.db" || (it.startsWith("index") && it.endsWith(".db")) }) out.add(f)
+        fun prio(f: File) = f.name.lowercase().let { n -> "bildsucher" in n || n == "daten" || "index" in n }
+        fun scan(root: File, maxDepth: Int, budget: Int) {
+            var left = budget
+            val queue = ArrayDeque<Pair<File, Int>>().apply { add(root to 0) }
+            while (queue.isNotEmpty() && left-- > 0) {
+                val (dir, depth) = queue.removeFirst()
+                val list = dir.listFiles() ?: continue
+                for (f in list) {
+                    if (f.isFile && isIndexName(f.name)) out.add(f)
+                    else if (depth < maxDepth && f.isDirectory && !Paths.isJunkDir(f.name) && !f.name.startsWith(".") && !f.name.startsWith("\$"))
+                        if (prio(f)) queue.addFirst(f to depth + 1) else queue.addLast(f to depth + 1)   // vielversprechende Ordner sofort
+                }
             }
-            for (f in list) if (f.isDirectory && !Paths.isJunkDir(f.name) && !f.name.startsWith(".")) scan(f, depth - 1, budget)
         }
-        d?.let { scan(it.dir, 4, intArrayOf(3000)) }
+        d?.let { scan(it.dir, 5, 6000) }
         val ext = Environment.getExternalStorageDirectory()
-        for (sub in listOf(Environment.DIRECTORY_DOWNLOADS, Environment.DIRECTORY_DOCUMENTS)) scan(File(ext, sub), 2, intArrayOf(300))
+        for (sub in listOf(Environment.DIRECTORY_DOWNLOADS, Environment.DIRECTORY_DOCUMENTS)) scan(File(ext, sub), 3, 500)
         return out.map { IndexFile(it, it.length() / 1048576.0) }
+    }
+
+    /** Laufwerk, auf dem eine Datei liegt (für selbst gewählte Dateien). */
+    fun driveOf(f: File): Drive? = drives().filter { f.path.startsWith(it.dir.path + "/") }.maxByOrNull { it.dir.path.length }
+
+    companion object {
+        fun isIndexName(name: String) = name.lowercase().let { it == "index.db" || (it.startsWith("index") && it.endsWith(".db")) }
     }
 
     // ---------- Index öffnen ----------
