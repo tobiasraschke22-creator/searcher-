@@ -116,6 +116,33 @@ class LibraryTest {
         assertTrue(Library.isIndexName("index.db") && Library.isIndexName("Index-alt.db") && !Library.isIndexName("index.db-wal"))
     }
 
+    /** Schreibgeschützte Festplatte (z. B. NTFS am Samsung-Tablet): Index wird aufs Gerät kopiert, Suche geht. */
+    @Test fun schreibgeschuetzteFestplatte() {
+        val d = drive()
+        val lib = Library(ApplicationProvider.getApplicationContext(), encoder = { Fake(vecs.getValue("mittel.jpg")) })
+        lib.simulateReadOnly = true
+        val drv = Drive("Test", d, true)
+        val dbFile = lib.findIndexFiles(drv).first().file
+        val before = dbFile.readBytes()
+        val msgs = ArrayList<String>()
+        lib.open(drv, dbFile) { msgs.add(it) }
+        assertTrue(lib.readOnly)
+        assertEquals(8, lib.vectors!!.size)
+        assertEquals("mittel.jpg", lib.searchText("Katze", -1f, null).first().path.substringAfterLast('\\'))
+        assertTrue("Original unverändert", before.contentEquals(dbFile.readBytes()))
+        val copy = File(ApplicationProvider.getApplicationContext<android.app.Application>().filesDir, "index-kopie").listFiles()!!.first { it.name.endsWith(".db") }
+        val t = copy.lastModified(); Thread.sleep(1100)
+        lib.open(drv, dbFile) {}                 // zweites Öffnen: Kopie wird wiederverwendet
+        assertEquals(t, copy.lastModified())
+        lib.simulateReadOnly = false
+        lib.open(drv, dbFile) {}                 // beschreibbar: wieder direkt auf der Festplatte
+        assertTrue(!lib.readOnly)
+        val nd = Files.createTempDirectory("leer").toFile()
+        lib.simulateReadOnly = true
+        val e = runCatching { lib.open(Drive("x", nd, true), File(nd, "neu/index.db")) {} }.exceptionOrNull()
+        assertTrue("$e", e?.message?.contains("schreibgeschützt") == true)
+    }
+
     @Test fun neuerIndex() {
         val d = Files.createTempDirectory("leer").toFile()
         val lib = Library(ApplicationProvider.getApplicationContext(), encoder = { Fake(FloatArray(512)) })

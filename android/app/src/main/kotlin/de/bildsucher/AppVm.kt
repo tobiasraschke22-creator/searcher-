@@ -132,7 +132,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 results = emptyList(); resultTitle = ""
                 val v = lib.vectors!!
                 message = "${"%,d".format(v.size).replace(',', '.')} analysierte Bilder geladen" +
-                    (if (v.junkCount() > 0) " · ${v.junkCount()} leere Grafiken ausgeblendet" else "")
+                    (if (v.junkCount() > 0) " · ${v.junkCount()} leere Grafiken ausgeblendet" else "") +
+                    (if (lib.readOnly) " · Festplatte ist schreibgeschützt: Suchen geht, neue Bilder bitte am PC analysieren" else "")
             } catch (e: Throwable) {
                 Log.e("Bildsucher", "Index öffnen", e)
                 error = "Index konnte nicht geöffnet werden: ${e.message}"
@@ -183,6 +184,11 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun startAnalysis() {
         if (analysisJob?.isActive == true) return
+        if (lib.readOnly) {
+            error = "Die Festplatte ist am Handy schreibgeschützt (oft bei NTFS-Platten), daher können hier keine neuen Bilder " +
+                "in den Index geschrieben werden. Neue Bilder bitte am PC analysieren – Suchen funktioniert normal."
+            return
+        }
         stopFlag = false
         analysis = Library.Progress("Starte …", 0, 0, 0, 0)
         analysisJob = viewModelScope.launch {

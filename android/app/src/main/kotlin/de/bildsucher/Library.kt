@@ -58,6 +58,10 @@ class Library(private val ctx: Context, encoder: (() -> Encoder)? = null) {
     private var known: HashMap<String, Pair<Long, Double>> = HashMap()
     /** Pfade im Index, die nicht auf dieser Festplatte liegen (z. B. C:\…) */
     var otherDrive = 0; private set
+    /** Festplatte am Handy schreibgeschützt (z. B. NTFS bei Samsung): es wird mit einer Kopie auf dem Gerät gearbeitet */
+    var readOnly = false; private set
+    /** nur für Tests: Schreibschutz der Festplatte vortäuschen */
+    internal var simulateReadOnly = false
 
     // ---------- Laufwerke und Index-Dateien finden ----------
     fun drives(): List<Drive> {
@@ -106,8 +110,11 @@ class Library(private val ctx: Context, encoder: (() -> Encoder)? = null) {
     fun open(d: Drive, file: File, progress: (String) -> Unit) {
         close()
         progress("Öffne Index …")
-        file.parentFile?.mkdirs()
-        val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY)
+        val db = openWritable(file) ?: run {
+            if (!file.isFile) throw IllegalStateException("Die Festplatte ist am Handy schreibgeschützt – hier kann kein neuer Index angelegt werden.")
+            readOnly = true
+            SQLiteDatabase.openDatabase(localCopy(file, progress).path, null, SQLiteDatabase.OPEN_READWRITE)
+        }
         // gleiche Tabellen wie die Windows-Version
         db.execSQL("CREATE TABLE IF NOT EXISTS img(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
         db.execSQL("CREATE TABLE IF NOT EXISTS face2(path TEXT PRIMARY KEY, size INT, mtime REAL, v BLOB)")
@@ -147,7 +154,47 @@ class Library(private val ctx: Context, encoder: (() -> Encoder)? = null) {
         Log.i(TAG, "Index ${file.path}: $i Vektoren, Laufwerk $letter:, andere Laufwerke $other, ausgeblendet ${vi.junkCount()}")
     }
 
-    fun close() { db?.close(); db = null; vectors = null; known = HashMap() }
+    fun close() { db?.close(); db = null; vectors = null; known = HashMap(); readOnly = false }
+
+    /** Öffnet die Datei zum Schreiben und prüft, ob wirklich geschrieben werden kann; sonst null. */
+    private fun openWritable(file: File): SQLiteDatabase? {
+        if (simulateReadOnly) return null
+        var db: SQLiteDatabase? = null
+        return try {
+            if (!file.exists()) file.parentFile?.mkdirs()
+            db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY)
+            db.beginTransaction()   // Probe: Schreiben braucht eine Journal-Datei neben dem Index
+            try { db.execSQL("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT)") } finally { db.endTransaction() }
+            db
+        } catch (e: Exception) {
+            Log.w(TAG, "Index nicht beschreibbar (${e.message}) – arbeite mit Kopie")
+            runCatching { db?.close() }
+            null
+        }
+    }
+
+    /** Kopie des Index im App-Speicher; wird wiederverwendet, solange sich das Original nicht ändert. */
+    private fun localCopy(src: File, progress: (String) -> Unit): File {
+        val dir = File(ctx.filesDir, "index-kopie").apply { mkdirs() }
+        val key = Integer.toHexString(src.path.hashCode())
+        val copy = File(dir, "$key.db"); val stamp = File(dir, "$key.stand")
+        val want = "${src.length()}|${src.lastModified()}"
+        if (copy.isFile && stamp.isFile && stamp.readText() == want) return copy
+        dir.listFiles()?.forEach { it.delete() }   // alte Kopien weg (Platz)
+        val total = src.length(); var done = 0L; var last = 0L
+        val tmp = File(dir, "$key.tmp")
+        src.inputStream().use { inp -> tmp.outputStream().use { out ->
+            val buf = ByteArray(1 shl 20)
+            while (true) {
+                val n = inp.read(buf); if (n < 0) break
+                out.write(buf, 0, n); done += n
+                if (done - last > 8 shl 20) { last = done; progress("Festplatte schreibgeschützt – kopiere Index aufs Gerät … ${done shr 20} / ${total shr 20} MB") }
+            }
+        } }
+        if (!tmp.renameTo(copy)) throw IllegalStateException("Kopie des Index fehlgeschlagen")
+        stamp.writeText(want)
+        return copy
+    }
 
     fun setting(k: String): String? = db?.rawQuery("SELECT v FROM settings WHERE k=?", arrayOf(k))?.use { c ->
         if (c.moveToFirst()) c.getString(0)?.let { runCatching { JSONObject("{\"x\":$it}").optString("x") }.getOrNull() } else null
