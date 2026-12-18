@@ -26,8 +26,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Python-Pakete (Torch nur CPU)
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install sentence-transformers onnx onnxruntime onnxscript
+          pip install torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install pillow sentence-transformers==6.3.0 transformers==5.27.1 onnx==1.23.2 onnxruntime==1.32.0 onnxscript==0.7.2
       - name: KI-Modelle nach ONNX exportieren
         run: |
           python tools/export_models.py "$BILDSUCHER_MODELLE"
